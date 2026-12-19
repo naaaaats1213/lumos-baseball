@@ -27,6 +27,27 @@
   const isAdmin = () => !!M().is_admin;
   const isStaff = () => !!M().staff_store_id || isAdmin();
 
+  // ---------- 名前（姓・名）と読み（カタカナ） ----------
+  // 保存は「姓 名」「セイ メイ」（間は半角スペース）。読みはひらがな・半角カナで入れてもカタカナにそろえる
+  const toKata = (v) => String(v || '').normalize('NFKC').replace(/[\s\u3000]+/g, '').replace(/[\u3041-\u3096]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
+  const cleanName = (v) => String(v || '').normalize('NFKC').replace(/[\s\u3000]+/g, '');
+  const splitName = (v) => { const p = String(v || '').trim().split(/[\s\u3000]+/); return [p[0] || '', p.slice(1).join('')]; };
+  const nameFields = (name, kana) => {
+    const [sei, mei] = splitName(name), [ks, km] = splitName(kana);
+    return `<div class="lz-name2"><label>姓<input name="sei" required maxlength="20" value="${esc(sei)}" placeholder="例：永松" autocomplete="family-name"></label>
+      <label>名<input name="mei" required maxlength="20" value="${esc(mei)}" placeholder="例：寛之" autocomplete="given-name"></label></div>
+      <div class="lz-name2"><label>セイ（カタカナ）<input name="sei_kana" required maxlength="30" value="${esc(ks)}" placeholder="例：ナガマツ"></label>
+      <label>メイ（カタカナ）<input name="mei_kana" required maxlength="30" value="${esc(km)}" placeholder="例：ヒロユキ"></label></div>`;
+  };
+  // 入力から name・kana を作る。問題があれば文章を返す
+  const readName = (v) => {
+    const sei = cleanName(v.sei), mei = cleanName(v.mei), ks = toKata(v.sei_kana), km = toKata(v.mei_kana);
+    if (!sei || !mei) return { err: '姓と名を入力してください' };
+    if (!ks || !km) return { err: '読み（セイ・メイ）を入力してください' };
+    if (!/^[\u30a1-\u30f6\u30fc]+$/.test(ks + km)) return { err: '読みはカタカナで入力してください' };
+    return { name: `${sei} ${mei}`, kana: `${ks} ${km}` };
+  };
+
   // ---------- ロゴ（案C：ボールの中に L、下に LUMOS） ----------
   A.lumosMark = (size = 28) => `<svg viewBox="0 0 180 180" width="${size}" height="${size}" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#1f7a3a"/><circle cx="90" cy="78" r="46" fill="#fff"/><path d="M62 44 q14 34 0 68 M118 44 q-14 34 0 68" fill="none" stroke="#d62828" stroke-width="3" stroke-dasharray="5 4"/><text x="90" y="100" text-anchor="middle" font-size="62" font-weight="900" font-style="italic" fill="#1f7a3a" stroke="#fff" stroke-width="6" paint-order="stroke" font-family="'Arial Black','Hiragino Sans',sans-serif">L</text><text x="90" y="158" text-anchor="middle" font-size="30" font-weight="900" font-style="italic" fill="#fff" stroke="#0e4a22" stroke-width="6" paint-order="stroke" font-family="'Arial Black','Hiragino Sans',sans-serif">LUMOS</text></svg>`;
 
@@ -215,7 +236,7 @@
             ${teams.length ? '' : '<p class="small st-no">チームがまだ登録されていません。LUMOSの管理者に連絡してください。</p>'}
             <p class="small muted">チームが一覧にないときは、LUMOSの管理者に登録を依頼してください。</p>
             <div class="lz-step"><span>3</span>名前</div>
-            <input name="name" required maxlength="40" placeholder="例：永松 寛之" autocomplete="name">
+            ${nameFields('', '')}
             <div class="lz-step"><span>4</span>立場</div>
             <div class="lz-radios">${Object.entries(POS_LABEL).map(([v, l], i) => `<label class="lz-radio"><input type="radio" name="position_type" value="${v}" ${i === 0 ? 'checked' : ''}>${l}</label>`).join('')}</div>
             <button class="primary block" style="margin-top:14px">登録する</button>
@@ -240,9 +261,10 @@
       e.preventDefault();
       const v = A.form(f);
       if (!v.team_id) { document.getElementById('rerr').textContent = 'チームを検索して、候補から選んでください'; return; }
-      if (!v.name) { document.getElementById('rerr').textContent = '名前を入力してください'; return; }
+      const nm = readName(v);
+      if (nm.err) { document.getElementById('rerr').textContent = nm.err; return; }
       try {
-        chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, team_id: v.team_id, name: v.name, position_type: v.position_type }));
+        chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, team_id: v.team_id, name: nm.name, kana: nm.kana, position_type: v.position_type }));
         A.toast('会員登録が終わりました');
         setIntent('member');
         await A.afterAuth();
@@ -268,7 +290,7 @@
           <div class="lz-step"><span>2</span>お店</div>
           <select name="store" required>${A.opt('', '選んでください', '')}${stores.map((x) => A.opt(x.id, x.name, '')).join('')}</select>
           <div class="lz-step"><span>3</span>名前</div>
-          <input name="name" required maxlength="40" placeholder="例：山田 花子" autocomplete="name">
+          ${nameFields('', '')}
           <p class="small muted">登録すると「承認待ち」になります。LUMOSの管理者が承認すると、クーポンの確認ができるようになります。</p>
           <button class="primary block" style="margin-top:10px">登録する</button>
         </form>
@@ -280,9 +302,10 @@
       e.preventDefault();
       const v = A.form(f);
       if (!v.store) { document.getElementById('serr').textContent = 'お店を選んでください'; return; }
-      if (!v.name) { document.getElementById('serr').textContent = '名前を入力してください'; return; }
+      const nm = readName(v);
+      if (nm.err) { document.getElementById('serr').textContent = nm.err; return; }
       try {
-        chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, name: v.name, position_type: 'staff', requested_store_id: v.store }));
+        chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, name: nm.name, kana: nm.kana, position_type: 'staff', requested_store_id: v.store }));
         setIntent('store');
         await A.afterAuth();
       } catch (x) { document.getElementById('serr').textContent = x.message; }
@@ -588,7 +611,7 @@
       return {
         html: `<h1>マイページ</h1>${memberCard(false)}
         <section class="lz-sec"><h2>${ic('team')}会員の情報</h2><div class="card"><form id="mf">
-          <label>名前<input name="name" required maxlength="40" value="${esc(m.name || '')}"></label>
+          ${nameFields(m.name, m.kana)}
           <label>誕生日（任意。誕生日クーポンに使います）<input type="date" name="birthday" value="${esc(m.birthday || '')}"></label>
           <div class="small muted">メールアドレス：${esc(m.email || '')}<br>チーム・立場の変更は、LUMOSの管理者に依頼してください。</div>
           <div class="actions"><button class="primary">保存する</button></div></form></div></section>
@@ -604,7 +627,9 @@
           root.querySelector('#mf').onsubmit = async (e) => {
             e.preventDefault();
             const v = A.form(e.target);
-            try { const r = chk(await A.sb.from('members').update({ name: v.name, birthday: v.birthday || null }).eq('user_id', m.user_id).select().single()); A.L.member = r; A.me.name = r.name; A.toast('保存しました'); A.render(); } catch (x) { A.toast(x.message, true); }
+            const nm = readName(v);
+            if (nm.err) { A.toast(nm.err, true); return; }
+            try { const r = chk(await A.sb.from('members').update({ name: nm.name, kana: nm.kana, birthday: v.birthday || null }).eq('user_id', m.user_id).select().single()); A.L.member = r; A.me.name = r.name; await A.syncPlayerName(); A.toast('保存しました'); A.render(); } catch (x) { A.toast(x.message, true); }
           };
           const pvf = root.querySelector('#pvf');
           if (pvf) pvf.onsubmit = async (e) => {
@@ -689,7 +714,7 @@
       ${pendingStaff.length ? `<div class="card lz-alert"><div class="title">店舗スタッフの承認待ち ${pendingStaff.length}人</div>${pendingStaff.map((m) => `<div class="lz-row" style="margin-top:6px"><div class="small"><b>${esc(m.name)}</b>（${esc(storeName(m.requested_store_id))}）<br><span class="muted">${esc(m.email)}</span></div><span><button class="sm primary" data-a="approve" data-id="${esc(m.user_id)}">承認</button> <button class="sm" data-a="reject" data-id="${esc(m.user_id)}">見送る</button></span></div>`).join('')}</div>` : ''}
       ${A.fsec('チーム', `${A.L.teams.length}チーム`, `<button class="sm primary" data-a="team">チームを追加</button>
         <table class="lz-t"><tr><th>チーム</th><th>会員</th><th>非公開</th><th></th></tr>${A.L.teams.map((t) => `<tr class="${t.active ? '' : 'muted'}"><td>${esc(t.name)}${t.active ? '' : '（停止）'}</td><td>${teamCount(t.id)}</td><td class="small">${t.hide_scores ? 'スコア' : ''}${t.hide_scores && t.hide_players ? '・' : ''}${t.hide_players ? '選手名' : ''}${!t.hide_scores && !t.hide_players ? 'なし' : ''}</td><td><button class="sm" data-a="team" data-id="${esc(t.id)}">編集</button> <button class="sm" data-a="view" data-id="${esc(t.id)}">記録</button></td></tr>`).join('')}</table>`, true)}
-      ${A.fsec('会員', `${(members || []).length}人`, `<table class="lz-t"><tr><th>No.</th><th>名前</th><th>チーム・立場</th><th></th></tr>${(members || []).map((m) => `<tr class="${m.status === 'active' ? '' : 'muted'}"><td>${m.member_no}</td><td>${esc(m.name)}<div class="small muted">${esc(m.email)}</div></td><td class="small">${esc(A.lteamName(m.team_id) || '—')}<br>${esc(POS_ALL[m.position_type] || '')}${m.is_team_leader ? '・代表' : ''}${m.is_admin ? '・管理者' : ''}${m.staff_store_id ? `・${esc(storeName(m.staff_store_id))}スタッフ` : ''}${m.status !== 'active' ? `・${m.status === 'pending' ? '承認待ち' : '停止'}` : ''}</td><td><button class="sm" data-a="member" data-id="${esc(m.user_id)}">編集</button></td></tr>`).join('')}</table>`)}
+      ${A.fsec('会員', `${(members || []).length}人`, `<table class="lz-t"><tr><th>No.</th><th>名前</th><th>チーム・立場</th><th></th></tr>${(members || []).map((m) => `<tr class="${m.status === 'active' ? '' : 'muted'}"><td>${m.member_no}</td><td>${esc(m.name)}<div class="small muted">${esc(m.kana || '')}<br>${esc(m.email)}</div></td><td class="small">${esc(A.lteamName(m.team_id) || '—')}<br>${esc(POS_ALL[m.position_type] || '')}${m.is_team_leader ? '・代表' : ''}${m.is_admin ? '・管理者' : ''}${m.staff_store_id ? `・${esc(storeName(m.staff_store_id))}スタッフ` : ''}${m.status !== 'active' ? `・${m.status === 'pending' ? '承認待ち' : '停止'}` : ''}</td><td><button class="sm" data-a="member" data-id="${esc(m.user_id)}">編集</button></td></tr>`).join('')}</table>`)}
       ${A.fsec('クーポンの出し方', `${A.X.rules.length}件`, `<button class="sm primary" data-a="rule">出し方を追加</button>
         <table class="lz-t"><tr><th>名前・条件</th><th>受け取る人</th><th>内容</th><th></th></tr>${A.X.rules.map((r) => `<tr class="${r.active ? '' : 'muted'}"><td>${esc(r.name)}<div class="small muted">${esc((TRIG[r.trigger_kind] || [])[1] || r.trigger_kind)}${r.threshold ? `：${r.threshold}` : ''}${r.game_scope !== 'all' ? `・${r.game_scope === 'official' ? '公式戦のみ' : '練習試合のみ'}` : ''}${r.active ? '' : '・停止中'}</div></td><td class="small">${esc(r.trigger_kind === 'match_made' ? '両チームの選手' : RECIP[r.recipients])}</td><td class="small">${esc(r.benefit)}<div class="muted">${esc(storesText(r.store_ids))}${r.valid_days ? `・${r.valid_days}日` : '・期限なし'}</div></td><td><button class="sm" data-a="rule" data-id="${esc(r.id)}">編集</button></td></tr>`).join('')}</table>`)}
       ${A.fsec('店舗', `${A.L.stores.length}店`, `<button class="sm primary" data-a="store">店舗を追加</button><table class="lz-t">${A.L.stores.map((s) => `<tr class="${s.active ? '' : 'muted'}"><td>${esc(s.name)}${s.active ? '' : '（停止）'}</td><td><button class="sm" data-a="store" data-id="${esc(s.id)}">編集</button></td></tr>`).join('')}</table>`)}
@@ -736,7 +761,7 @@
     if (a === 'member') {
       const m = members.find((x) => x.user_id === id);
       sheetForm(`<h2>会員の編集</h2><div class="card"><b>No.${m.member_no} ${esc(m.name)}</b><div class="small muted">${esc(m.email)}</div></div>
-        <label>名前<input name="name" required value="${esc(m.name)}"></label>
+        ${nameFields(m.name, m.kana)}
         <label>チーム<select name="team_id">${A.opt('', '（なし）', m.team_id || '')}${A.L.teams.map((t) => A.opt(t.id, t.name, m.team_id || '')).join('')}</select></label>
         <label>立場<select name="position_type">${Object.entries(POS_ALL).map(([v, l]) => A.opt(v, l, m.position_type)).join('')}</select></label>
         <label class="lz-check"><input type="checkbox" name="is_team_leader" ${m.is_team_leader ? 'checked' : ''}>チームの代表（スコアの確定、クーポンの発行、非公開設定）</label>
@@ -744,7 +769,9 @@
         <label>状態<select name="status">${[['active', '利用中'], ['pending', '承認待ち'], ['stopped', '停止']].map(([v, l]) => A.opt(v, l, m.status)).join('')}</select></label>
         <label class="lz-check"><input type="checkbox" name="is_admin" ${m.is_admin ? 'checked' : ''} ${m.user_id === M().user_id ? 'disabled' : ''}>LUMOSの管理者</label>`,
       async (v) => {
-        const row = { name: v.name, team_id: v.team_id || null, position_type: v.position_type, is_team_leader: v.is_team_leader === '1', staff_store_id: v.staff_store_id || null, status: v.status };
+        const nm = readName(v);
+        if (nm.err) throw new Error(nm.err);
+        const row = { name: nm.name, kana: nm.kana, team_id: v.team_id || null, position_type: v.position_type, is_team_leader: v.is_team_leader === '1', staff_store_id: v.staff_store_id || null, status: v.status };
         if (m.user_id !== M().user_id) row.is_admin = v.is_admin === '1';
         chk(await A.sb.from('members').update(row).eq('user_id', id));
         await done('保存しました');

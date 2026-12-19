@@ -95,3 +95,9 @@ body.lz-staff .pgback { display: none; }
 .lz-teamlist { display: grid; gap: 6px; margin-top: 6px; max-height: 240px; overflow-y: auto; }
 .lz-teamopt { text-align: left; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); font-size: 15px; }
 .lz-teamopt.on { border: 2px solid #1f7a3a; background: #e8f3ea; color: #0e4a22; font-weight: 700; }
+
+/* 姓・名を横に並べる */
+.lz-name2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.lz-name2 label { margin-top: 6px; font-size: 13px; }
+.lz-name2 input { width: 100%; }
+.lz-login label.lz-radio { display: flex; align-items: center; gap: 10px; margin-top: 0; font-size: 15px; }

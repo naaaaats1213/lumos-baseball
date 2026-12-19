@@ -59,6 +59,8 @@ create table if not exists members (
 
 -- すでに作ったデータベースにも、後から足した列・条件を反映する
 alter table members add column if not exists requested_store_id uuid references stores(id);
+-- 読み方（カタカナ。姓と名の間は半角スペース）
+alter table members add column if not exists kana text;
 alter table members drop constraint if exists members_position_type_check;
 alter table members add constraint members_position_type_check check (position_type in ('player', 'ob', 'supporter', 'staff'));
 

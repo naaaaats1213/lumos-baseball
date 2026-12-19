@@ -144,12 +144,20 @@
       ops.push({ op: 'create', table: 'teams', id: team, data: { name: A.lteamName(team), short_name: (A.myTeam() || {}).short_name || '', is_own: '1' } });
     }
     if (['player', 'ob'].includes(m.position_type) && !S.players.some((p) => p.member_id === m.user_id)) {
-      ops.push({ op: 'create', table: 'players', data: { team_id: team, name: m.name, member_id: m.user_id, active: m.position_type === 'ob' ? '0' : '1' } });
+      ops.push({ op: 'create', table: 'players', data: { team_id: team, name: m.name, kana: m.kana || '', member_id: m.user_id, active: m.position_type === 'ob' ? '0' : '1' } });
     }
     if (!ops.length) return false;
     await rawBatch(team, ops);
     return true;
   }
+
+  // マイページで名前・読みを変えたら、チームの選手名簿（BASELINE の players）にも反映する
+  A.syncPlayerName = async () => {
+    const m = A.L.member;
+    if (!m || !A.S || A.viewingOther() || !A.canWriteTeam()) return;
+    const p = (A.S.players || []).find((x) => x.member_id === m.user_id);
+    if (p && (p.name !== m.name || (p.kana || '') !== (m.kana || ''))) await rawBatch(m.team_id, [{ op: 'update', table: 'players', id: p.id, data: { name: m.name, kana: m.kana || '' } }]);
+  };
 
   // ---------- 保存（/api/batch と同じ） ----------
   const clean = (data) => {
