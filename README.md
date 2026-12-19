@@ -2,7 +2,9 @@
 
 大分県の社会人野球チームの会員アプリです。BASELINE（三和酒類 野球部のチーム運営アプリ）のスコア記録・集計を引き継ぎ、複数のチームで使えるようにしています。
 
-- 画面：GitHub Pages（このリポジトリのファイルをそのまま公開）
+- 本番：https://lumos-baseball.pages.dev （Cloudflare Pages。main に入れると自動で反映）
+- デモ：https://naaaaats1213.github.io/lumos-baseball/ （GitHub Pages）
+- 画面はこのリポジトリのファイルをそのまま公開（ビルドなし）
 - ログイン・データ：Supabase（メールに届くコードでログイン、パスワードなし）
 
 ## できること
