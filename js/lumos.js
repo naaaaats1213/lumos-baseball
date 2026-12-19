@@ -209,7 +209,9 @@
             <div class="lz-step"><span>1</span>メールアドレス</div>
             <div class="lz-val">${esc(user.email || '')}</div>
             <div class="lz-step"><span>2</span>チーム</div>
-            <select name="team_id" required>${A.opt('', '選んでください', '')}${teams.map((t) => A.opt(t.id, t.name, '')).join('')}</select>
+            <input type="search" id="tq" placeholder="チーム名で検索（例：三和、大分）" autocomplete="off" aria-label="チーム名で検索">
+            <input type="hidden" name="team_id" id="tid">
+            <div class="lz-teamlist" id="tlist" role="listbox" aria-label="チームの候補"></div>
             ${teams.length ? '' : '<p class="small st-no">チームがまだ登録されていません。LUMOSの管理者に連絡してください。</p>'}
             <p class="small muted">チームが一覧にないときは、LUMOSの管理者に登録を依頼してください。</p>
             <div class="lz-step"><span>3</span>名前</div>
@@ -222,10 +224,22 @@
           <button class="ghost sm" id="rout" style="margin-top:8px">別のメールアドレスで入り直す</button>
         </div>`, { small: true, lead: false });
     const f = document.getElementById('rf');
+    // チーム名の検索：ひらがな・カタカナ、全角・半角、空白の違いを区別せずに探す
+    const norm = (x) => A.kanaNorm(String(x || '').normalize('NFKC').toLowerCase());
+    const tq = document.getElementById('tq'), tid = document.getElementById('tid'), tl = document.getElementById('tlist');
+    const drawTeams = () => {
+      const q = norm(tq.value);
+      const hit = teams.filter((t) => !q || norm(t.name).includes(q) || norm(t.short_name).includes(q));
+      tl.innerHTML = hit.slice(0, 30).map((t) => `<button type="button" role="option" class="lz-teamopt${tid.value === t.id ? ' on' : ''}" data-id="${esc(t.id)}" aria-selected="${tid.value === t.id}">${esc(t.name)}</button>`).join('')
+        || `<div class="small muted">「${esc(tq.value)}」に合うチームはありません。チームが一覧にないときは、LUMOSの管理者に登録を依頼してください。</div>`;
+      tl.querySelectorAll('[data-id]').forEach((b) => (b.onclick = () => { tid.value = b.dataset.id; tq.value = b.textContent; drawTeams(); }));
+    };
+    tq.addEventListener('input', () => { tid.value = ''; drawTeams(); });
+    drawTeams();
     f.onsubmit = async (e) => {
       e.preventDefault();
       const v = A.form(f);
-      if (!v.team_id) { document.getElementById('rerr').textContent = 'チームを選んでください'; return; }
+      if (!v.team_id) { document.getElementById('rerr').textContent = 'チームを検索して、候補から選んでください'; return; }
       if (!v.name) { document.getElementById('rerr').textContent = '名前を入力してください'; return; }
       try {
         chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, team_id: v.team_id, name: v.name, position_type: v.position_type }));
@@ -708,7 +722,7 @@
       const t = A.L.teams.find((x) => x.id === id) || { active: true, hide_scores: true, hide_players: true, sort: 0 };
       sheetForm(`<h2>${id ? 'チームの編集' : 'チームの追加'}</h2>
         <label>チーム名<input name="name" required value="${esc(t.name || '')}"></label>
-        <label>略称<input name="short_name" value="${esc(t.short_name || '')}"></label>
+        <label>略称・読み（会員登録の検索に使います。例：さんわ、べっぷ）<input name="short_name" value="${esc(t.short_name || '')}"></label>
         <label>並び順<input name="sort" type="number" value="${esc(t.sort || 0)}"></label>
         <label>メモ<input name="note" value="${esc(t.note || '')}"></label>
         <label class="lz-check"><input type="checkbox" name="active" ${t.active ? 'checked' : ''}>利用中（外すと会員登録のチーム一覧に出ません）</label>

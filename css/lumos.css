@@ -90,3 +90,8 @@ body.lz-staff { padding-bottom: 0; }
 /* 開発者メニュー：文字のはみ出しチェック */
 .lz-ov { outline: 2px solid #e00 !important; outline-offset: -1px; }
 body.lz-staff .pgback { display: none; }
+
+/* 会員登録：チーム名の検索 */
+.lz-teamlist { display: grid; gap: 6px; margin-top: 6px; max-height: 240px; overflow-y: auto; }
+.lz-teamopt { text-align: left; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); font-size: 15px; }
+.lz-teamopt.on { border: 2px solid #1f7a3a; background: #e8f3ea; color: #0e4a22; font-weight: 700; }
