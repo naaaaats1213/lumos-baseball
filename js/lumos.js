@@ -93,12 +93,50 @@
   const getIntent = () => { try { return localStorage.getItem(INTENT) || 'member'; } catch (e) { return 'member'; } };
   const setIntent = (v) => { try { localStorage.setItem(INTENT, v); } catch (e) { /* noop */ } };
   const ICON_STORE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l1.5-5h15L21 9"/><path d="M3 9h18v1.5a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0z"/><path d="M5 13v7h14v-7"/><path d="M10 20v-4h4v4"/></svg>';
+  // パスワードを忘れた・まだ設定していないとき：メールで確認したあと、パスワードの設定画面に進む
+  const RESET = 'lz_pinreset';
+  const getReset = () => { try { return localStorage.getItem(RESET) === '1'; } catch (e) { return false; } };
+  const setReset = (on) => { try { if (on) localStorage.setItem(RESET, '1'); else localStorage.removeItem(RESET); } catch (e) { /* noop */ } };
+  // ログイン（メールアドレス＋数字4桁）の画面
+  const PIN_MODES = {
+    member: { title: 'ログイン' },
+    store: { title: '店舗スタッフのログイン' },
+    dev: { title: '開発者' },
+  };
+  // メールで本人確認する画面（新規登録のときと、パスワードを忘れたときだけ）
   const MODES = {
-    member: { title: 'ログイン', lead: '登録したメールアドレスを入力してください。', btn: 'ログイン用のメールを送る', create: false },
-    register: { title: '新規会員登録', lead: '会員登録に使うメールアドレスを入力してください。', btn: '登録用のメールを送る', create: true },
-    store: { title: '店舗スタッフのログイン', lead: '店舗スタッフとして登録したメールアドレスを入力してください。', btn: 'ログイン用のメールを送る', create: false },
-    store_register: { title: '店舗スタッフの新規登録', lead: '登録に使うメールアドレスを入力してください。LUMOSの管理者が承認すると使えるようになります。', btn: '登録用のメールを送る', create: true },
-    dev: { title: '開発者', lead: '管理者のメールアドレスを入力してください。', btn: 'ログイン用のメールを送る', create: false },
+    member: { title: 'パスワードの再設定', lead: '登録したメールアドレスを入力してください。本人確認のあと、新しいパスワード（数字4桁）を決めます。', btn: '確認用のメールを送る', create: false },
+    register: { title: '新規会員登録', lead: '会員登録に使うメールアドレスを入力してください。はじめに、このメールアドレスがあなたのものか確認します。', btn: '確認用のメールを送る', create: true },
+    store: { title: 'パスワードの再設定（店舗スタッフ）', lead: '店舗スタッフとして登録したメールアドレスを入力してください。本人確認のあと、新しいパスワード（数字4桁）を決めます。', btn: '確認用のメールを送る', create: false },
+    store_register: { title: '店舗スタッフの新規登録', lead: '登録に使うメールアドレスを入力してください。はじめに、このメールアドレスがあなたのものか確認します。LUMOSの管理者が承認すると使えるようになります。', btn: '確認用のメールを送る', create: true },
+    dev: { title: 'パスワードの再設定（開発者）', lead: '登録したメールアドレスを入力してください。', btn: '確認用のメールを送る', create: false },
+  };
+  // 数字4桁のパスワードのチェック（サーバーの set_my_pin と同じ決まり）
+  const SEQ = ['0123', '1234', '2345', '3456', '4567', '5678', '6789', '9876', '8765', '7654', '6543', '5432', '4321', '3210'];
+  const pinErr = (p1, p2) => {
+    if (!/^[0-9]{4}$/.test(p1 || '')) return 'パスワードは数字4桁で入力してください';
+    if (/^(.)\1\1\1$/.test(p1) || SEQ.includes(p1)) return '同じ数字や連続した数字（1111、1234など）は使えません';
+    if (p2 !== undefined && p1 !== p2) return '確認のために入れた2回のパスワードが同じではありません';
+    return '';
+  };
+  const pinFields = (label = 'パスワード（数字4桁）') => `<label>${esc(label)}<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password" required placeholder="数字4桁"></label>
+    <label>確認のため、もう一度<input type="password" name="pin2" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password" required placeholder="数字4桁"></label>
+    <p class="small muted">同じ数字（1111など）や連続した数字（1234など）は使えません。ほかの人に教えないでください。</p>`;
+  // メールアドレス＋4桁でログインする（照合はサーバーの pin-login。まちがいの回数を制限している）
+  const PIN_MSG = {
+    ng: 'メールアドレスかパスワードが違います',
+    hard: 'まちがいが続いたため、このメールアドレスのログインを止めています。下の「パスワードを忘れた・まだ設定していない」から、メールで確認してパスワードを設定し直してください。',
+    bad_request: 'メールアドレスと、数字4桁のパスワードを入力してください',
+  };
+  A.pinLogin = async (email, pin) => {
+    const { data, error } = await A.sb.functions.invoke('pin-login', { body: { email, pin } });
+    if (error || !data) throw new Error('ログインできませんでした。時間をおいて、もう一度お試しください');
+    if (data.result === 'locked') {
+      const t = data.until ? new Date(data.until).toLocaleTimeString('ja-JP', { timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit' }) : '';
+      throw new Error(`まちがいが続いたため、${t ? t + 'まで' : 'しばらく'}ログインできません。パスワードを忘れたときは、下の「パスワードを忘れた・まだ設定していない」から設定し直してください。`);
+    }
+    if (data.result !== 'ok') throw new Error(PIN_MSG[data.result] || 'ログインできませんでした。時間をおいて、もう一度お試しください');
+    chk(await A.sb.auth.verifyOtp({ token_hash: data.token_hash, type: 'magiclink' }));
   };
   const shell = (inner, opts = {}) => `<div class="lz-login${opts.store ? ' store' : ''}">
       <div class="lz-login-mark">${A.lumosMark(opts.small ? 64 : 96)}</div>
@@ -109,6 +147,7 @@
 
   A.renderLogin = async (mode) => {
     document.getElementById('tabbar').hidden = true;
+    if (A.L) A.L.hasPin = false;
     document.getElementById('banner').hidden = true;
     const root = document.getElementById('app');
     if (!A.sb) { root.innerHTML = shell('<div class="card st-no">接続の設定（js/config.js）がまだありません</div>'); return; }
@@ -118,7 +157,7 @@
       root.innerHTML = shell(`<div class="card lz-choice">
           <button class="primary block" id="goLogin">ログイン</button>
           <button class="block" id="goReg">新規会員登録</button>
-          <p class="small muted">パスワードはありません。メールに届くリンク（またはコード）で入ります。</p>
+          <p class="small muted">ログインは、メールアドレスと数字4桁のパスワードです。はじめての方は「新規会員登録」から。メールアドレスを確認したあと、パスワードを決めます。</p>
         </div>`, { top: true });
       document.getElementById('goLogin').onclick = () => A.renderLogin('member');
       document.getElementById('goReg').onclick = () => A.renderLogin('register');
@@ -138,8 +177,40 @@
       document.getElementById('back').onclick = () => A.renderLogin('top');
       return;
     }
-    const M0 = MODES[mode] || MODES.member;
-    const isStore = mode === 'store' || mode === 'store_register';
+    // ログイン（メールアドレス＋4桁）
+    if (PIN_MODES[mode]) {
+      const isSt = mode === 'store';
+      root.innerHTML = shell(`<div class="card">
+          <h1>${esc(PIN_MODES[mode].title)}</h1>
+          <form id="pf">
+            <label>メールアドレス<input type="email" name="email" autocomplete="username" required placeholder="例：name@example.com"></label>
+            <label>パスワード（数字4桁）<input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="current-password" required placeholder="数字4桁"></label>
+            <button class="primary block" style="margin-top:10px">ログイン</button>
+          </form>
+          <p id="lerr" class="small st-no"></p>
+          <button class="ghost block" id="forgot">パスワードを忘れた・まだ設定していない</button>
+          <button class="ghost block" id="back">戻る</button>
+        </div>`, { store: isSt, small: true, lead: false });
+      const pf = document.getElementById('pf'), err = document.getElementById('lerr');
+      pf.onsubmit = async (e) => {
+        e.preventDefault(); err.textContent = '';
+        const b = pf.querySelector('button'); b.disabled = true;
+        try {
+          await A.pinLogin(pf.email.value.trim(), pf.pin.value.trim());
+          setIntent(mode); setReset(false);
+          await A.afterAuth();
+        } catch (x) { err.textContent = A.jaError(x.sb || x); pf.pin.value = ''; }
+        finally { b.disabled = false; }
+      };
+      document.getElementById('forgot').onclick = () => A.renderLogin(mode + '_mail');
+      document.getElementById('back').onclick = () => A.renderLogin(isSt ? 'store_top' : 'top');
+      return;
+    }
+    // メールでの本人確認（新規登録・パスワードの再設定）
+    const reset = /_mail$/.test(mode);
+    const base = mode.replace(/_mail$/, '');
+    const M0 = MODES[base] || MODES.member;
+    const isStore = base === 'store' || base === 'store_register';
     root.innerHTML = shell(`<div class="card">
         <h1>${esc(M0.title)}</h1>
         <form id="lf1">
@@ -163,7 +234,7 @@
       e.preventDefault(); err.textContent = '';
       email = f1.email.value.trim();
       const b = f1.querySelector('button'); b.disabled = true;
-      setIntent(mode);
+      setIntent(base); setReset(reset);
       try {
         // ログインのときは、登録のないアドレスで新しくアカウントを作らない
         chk(await A.sb.auth.signInWithOtp({ email, options: { shouldCreateUser: M0.create, emailRedirectTo: location.origin + location.pathname } }));
@@ -179,9 +250,44 @@
       try { await A.afterAuth(); } catch (x) { err.textContent = A.jaError(x); }
     };
     document.getElementById('lback').onclick = () => { f2.hidden = true; f1.hidden = false; };
-    document.getElementById('back').onclick = () => A.renderLogin(isStore ? 'store_top' : 'top');
+    document.getElementById('back').onclick = () => A.renderLogin(reset ? base : isStore ? 'store_top' : 'top');
   };
 
+  // パスワード（数字4桁）の設定・変更。done：終わったあとにすること
+  A.renderPinSetup = (opts = {}) => {
+    document.getElementById('tabbar').hidden = true;
+    const root = document.getElementById('app');
+    const m = A.L.member || {};
+    root.innerHTML = shell(`<div class="card">
+        <h1>${opts.change ? 'パスワードの変更' : 'パスワードを決める'}</h1>
+        <p class="small">${opts.change ? '新しいパスワード（数字4桁）を入力してください。' : `${esc(m.email || (A.L.user || {}).email || '')} の確認ができました。次から、メールアドレスとこのパスワードでログインします。`}</p>
+        <form id="pinf">${pinFields('新しいパスワード（数字4桁）')}
+          <button class="primary block" style="margin-top:10px">設定する</button></form>
+        <p id="perr" class="small st-no"></p>
+        ${opts.change ? '<button class="ghost block" id="pcancel">やめる</button>' : ''}
+      </div>`, { store: m.position_type === 'staff', small: true, lead: false });
+    const f = document.getElementById('pinf'), err = document.getElementById('perr');
+    f.onsubmit = async (e) => {
+      e.preventDefault(); err.textContent = '';
+      const p1 = f.pin.value.trim(), p2 = f.pin2.value.trim();
+      const msg = pinErr(p1, p2);
+      if (msg) { err.textContent = msg; return; }
+      try {
+        chk(await A.sb.rpc('set_my_pin', { p_pin: p1 }));
+        A.L.hasPin = true; setReset(false);
+        A.toast('パスワードを設定しました');
+        if (opts.change) { location.hash = '#/mypage'; await A.boot(); } else await A.afterAuth();
+      } catch (x) { err.textContent = A.jaError(x.sb || x); }
+    };
+    const c = document.getElementById('pcancel');
+    if (c) c.onclick = async () => { location.hash = '#/mypage'; await A.boot(); };
+  };
+
+  const hasPin = async () => {
+    if (A.L.hasPin) return true;
+    try { A.L.hasPin = !!chk(await A.sb.rpc('has_my_pin')); } catch (e) { A.L.hasPin = false; }
+    return A.L.hasPin;
+  };
   // メールで本人確認ができたあと：何をしようとしていたかで行き先を分ける
   A.afterAuth = async () => {
     const root = document.getElementById('app');
@@ -203,6 +309,7 @@
       return;
     }
     if (m.position_type === 'staff' && m.status === 'pending') {
+      if (getReset() || !(await hasPin())) return A.renderPinSetup();
       root.innerHTML = shell(`<div class="card"><h1>承認待ち</h1>
         <p class="small">${esc(m.name)} さんの店舗スタッフ登録（${esc(storeName(m.requested_store_id))}）は、LUMOSの管理者の承認を待っています。承認されると、この画面からクーポンの確認ができるようになります。</p>
         <button class="primary block" id="re">承認されたか確認する</button>
@@ -216,6 +323,8 @@
       document.getElementById('out').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin('top'); };
       return;
     }
+    // パスワード（4桁）がまだない・忘れて再設定するとき
+    if (getReset() || !(await hasPin())) return A.renderPinSetup();
     // 行き先
     if (intent === 'dev') location.hash = '#/dev';
     else if (m.position_type === 'staff' || intent === 'store') { if (m.staff_store_id || m.is_admin) location.hash = '#/store'; }
@@ -247,6 +356,9 @@
             ${nameFields('', '')}
             <div class="lz-step"><span>4</span>立場</div>
             <div class="lz-radios">${Object.entries(POS_LABEL).map(([v, l], i) => `<label class="lz-radio"><input type="radio" name="position_type" value="${v}" ${i === 0 ? 'checked' : ''}>${l}</label>`).join('')}</div>
+            <p class="small muted">チームの選手名簿に同じ名前の選手がいるときは、その選手と自動で紐付けます。違う選手と紐付いたときは、マイページで選び直せます。</p>
+            <div class="lz-step"><span>5</span>ログインのパスワード</div>
+            ${pinFields()}
             <button class="primary block" style="margin-top:14px">登録する</button>
           </form>
           <p id="rerr" class="small st-no"></p>
@@ -271,8 +383,11 @@
       if (!v.team_id) { document.getElementById('rerr').textContent = 'チームを検索して、候補から選んでください'; return; }
       const nm = readName(v);
       if (nm.err) { document.getElementById('rerr').textContent = nm.err; return; }
+      const pe = pinErr(v.pin, v.pin2);
+      if (pe) { document.getElementById('rerr').textContent = pe; return; }
       try {
         chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, team_id: v.team_id, name: nm.name, kana: nm.kana, position_type: v.position_type }));
+        chk(await A.sb.rpc('set_my_pin', { p_pin: v.pin })); A.L.hasPin = true; setReset(false);
         A.toast('会員登録が終わりました');
         setIntent('member');
         await A.afterAuth();
@@ -299,6 +414,8 @@
           <select name="store" required>${A.opt('', '選んでください', '')}${stores.map((x) => A.opt(x.id, x.name, '')).join('')}</select>
           <div class="lz-step"><span>3</span>名前</div>
           ${nameFields('', '')}
+          <div class="lz-step"><span>4</span>ログインのパスワード</div>
+          ${pinFields()}
           <p class="small muted">登録すると「承認待ち」になります。LUMOSの管理者が承認すると、クーポンの確認ができるようになります。</p>
           <button class="primary block" style="margin-top:10px">登録する</button>
         </form>
@@ -312,8 +429,11 @@
       if (!v.store) { document.getElementById('serr').textContent = 'お店を選んでください'; return; }
       const nm = readName(v);
       if (nm.err) { document.getElementById('serr').textContent = nm.err; return; }
+      const pe = pinErr(v.pin, v.pin2);
+      if (pe) { document.getElementById('serr').textContent = pe; return; }
       try {
         chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, name: nm.name, kana: nm.kana, position_type: 'staff', requested_store_id: v.store }));
+        chk(await A.sb.rpc('set_my_pin', { p_pin: v.pin })); A.L.hasPin = true; setReset(false);
         setIntent('store');
         await A.afterAuth();
       } catch (x) { document.getElementById('serr').textContent = A.jaError(x); }
@@ -719,6 +839,10 @@
           <label>誕生日（任意。誕生日クーポンに使います）<input type="date" name="birthday" value="${esc(m.birthday || '')}"></label>
           <div class="small muted">メールアドレス：${esc(m.email || '')}<br>チーム・立場の変更は、LUMOSの管理者に依頼してください。</div>
           <div class="actions"><button class="primary">保存する</button></div></form></div></section>
+        <section class="lz-sec"><h2>${ic('lock')}ログイン</h2><div class="card">
+          <div class="small">メールアドレス：<b>${esc(m.email || '')}</b><br>パスワード：数字4桁（表示はしません）</div>
+          <div class="actions"><button data-act="pin">パスワードを変更する</button></div></div></section>
+        ${linkBox()}
         ${pv}
         <section class="lz-sec"><h2>${ic('more')}そのほか</h2>
           ${t ? `<a class="card link" href="#/team"><div class="title">チームの選手（名簿・背番号）</div></a>` : ''}
@@ -742,10 +866,34 @@
             try { await A.setTeamPrivacy(t.id, pvf.hide_scores.checked, pvf.hide_players.checked); A.toast('非公開設定を保存しました'); A.render(); } catch (x) { A.toast(x.message, true); }
           };
         },
-        on: { logout: async () => { if (!A.confirm('ログアウトしますか？')) return; await A.sb.auth.signOut(); A.L.member = null; A.me = null; A.renderLogin('top'); } },
+        on: {
+          logout: async () => { if (!A.confirm('ログアウトしますか？')) return; await A.sb.auth.signOut(); A.L.member = null; A.L.hasPin = false; A.me = null; A.renderLogin('top'); },
+          pin: () => A.renderPinSetup({ change: true }),
+          link: async () => {
+            const sel = document.getElementById('lkSel');
+            if (!sel || !sel.value) { A.toast('選手を選んでください', true); return; }
+            const p = (A.S.players || []).find((x) => x.id === sel.value);
+            if (!A.confirm(`このアカウントを、名簿の「${p ? p.name : ''}」と紐付けます。よろしいですか？`)) return;
+            try { await A.linkPlayer(sel.value); A.toast('紐付けました'); A.render(); } catch (x) { A.toast(x.message, true); }
+          },
+        },
       };
     },
   };
+  // マイページ：アカウントと、チームの選手名簿（登録選手）の紐付け
+  function linkBox() {
+    const m = M();
+    if (!A.S || !m.team_id || !['player', 'ob'].includes(m.position_type) || A.viewingOther()) return '';
+    const ps = (A.S.players || []).filter((p) => p.team_id === m.team_id && !p._hidden);
+    const mine = ps.find((p) => p.member_id === m.user_id);
+    const free = ps.filter((p) => !p.member_id);
+    return `<section class="lz-sec"><h2>${ic('team')}選手名簿との紐付け</h2><div class="card">
+      <div class="small">いま紐付いている選手：<b>${mine ? esc(mine.name) : 'なし'}</b>${mine ? `（背番号 ${esc(A.numberOf(mine.id) || 'なし')}）` : ''}</div>
+      <p class="small muted">スコアや成績は、紐付いた選手のものとして記録されます。チームの代表が先に名簿へ登録していた選手が自分のときは、ここで選び直してください。</p>
+      ${free.length ? `<select id="lkSel">${A.opt('', '名簿の選手を選ぶ', '')}${free.map((p) => A.opt(p.id, p.name + (p.active === '0' ? '（OB・引退）' : ''), '')).join('')}</select>
+      <div class="actions"><button data-act="link">この選手と紐付ける</button></div>` : '<p class="small muted">紐付けできる選手（まだだれとも紐付いていない選手）は名簿にいません。</p>'}
+    </div></section>`;
+  }
 
   // ---------- 店舗：クーポンの確認 ----------
   A.views.store = {

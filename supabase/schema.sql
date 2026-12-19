@@ -717,3 +717,72 @@ end $$;
 insert into stores (name, sort)
 select v.name, v.sort from (values ('BAR LUMOS', 1), ('BAR JUST', 2), ('スナック るーもす!', 3), ('ASOBIBA LUMOS', 4), ('都町中華 とりちゃおず', 5)) as v(name, sort)
 where not exists (select 1 from stores s where s.name = v.name);
+
+-- ============================================================
+-- 10g. 4桁のパスワード（メールアドレス＋4桁でログイン）
+--   ・メールでの本人確認は、新規登録のときと、パスワードを忘れたときだけ
+--   ・4桁は推測されやすいので、照合はサーバー（Edge Function pin-login）だけが行い、回数を制限する
+--     5回まちがえる → 15分ログインできない／続けて10回まちがえる → メールで確認して設定し直すまでログインできない
+--   ・パスワードは暗号化（bcrypt）して保存し、アプリの誰からも読めない
+-- ============================================================
+create extension if not exists pgcrypto with schema extensions;
+create table if not exists member_pins (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  pin_hash text not null,
+  fails int not null default 0,
+  locked_until timestamptz,
+  hard_locked boolean not null default false,
+  updated_at timestamptz not null default now()
+);
+alter table member_pins enable row level security;  -- ポリシーなし＝アプリからは読めない・書けない
+revoke all on member_pins from anon, authenticated;
+
+-- 自分のパスワードを設定・変更する（ログイン中のみ。メールで確認した直後に使う）
+create or replace function set_my_pin(p_pin text) returns void language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if auth.uid() is null then raise exception 'ログインしてください'; end if;
+  if p_pin is null or p_pin !~ '^[0-9]{4}$' then raise exception 'パスワードは数字4桁で入力してください'; end if;
+  if p_pin ~ '^(.)\1\1\1$' or p_pin in ('0123','1234','2345','3456','4567','5678','6789','9876','8765','7654','6543','5432','4321','3210') then
+    raise exception '同じ数字や連続した数字（1111、1234など）は使えません';
+  end if;
+  insert into member_pins(user_id, pin_hash) values (auth.uid(), crypt(p_pin, gen_salt('bf', 8)))
+  on conflict (user_id) do update set pin_hash = excluded.pin_hash, fails = 0, locked_until = null, hard_locked = false, updated_at = now();
+end $$;
+
+create or replace function has_my_pin() returns boolean language sql stable security definer set search_path = public as $$
+  select exists(select 1 from member_pins where user_id = auth.uid())
+$$;
+
+-- 照合（サーバーの Edge Function だけが呼べる）。結果：ok / ng / locked / hard
+create or replace function pin_verify(p_email text, p_pin text) returns json language plpgsql security definer set search_path = public, extensions as $$
+declare u uuid; r member_pins%rowtype;
+begin
+  select id into u from auth.users where lower(email) = lower(trim(p_email)) limit 1;
+  if u is null then return json_build_object('result', 'ng'); end if;
+  select * into r from member_pins where user_id = u for update;
+  if not found then return json_build_object('result', 'ng'); end if;
+  if r.hard_locked then return json_build_object('result', 'hard'); end if;
+  if r.locked_until is not null and r.locked_until > now() then return json_build_object('result', 'locked', 'until', r.locked_until); end if;
+  if r.pin_hash = crypt(coalesce(p_pin, ''), r.pin_hash) then
+    update member_pins set fails = 0, locked_until = null where user_id = u;
+    return json_build_object('result', 'ok');
+  end if;
+  update member_pins set fails = fails + 1,
+    locked_until = case when (fails + 1) % 5 = 0 then now() + interval '15 minutes' else locked_until end,
+    hard_locked = (fails + 1) >= 10
+  where user_id = u returning * into r;
+  if r.hard_locked then return json_build_object('result', 'hard'); end if;
+  if r.locked_until is not null and r.locked_until > now() then return json_build_object('result', 'locked', 'until', r.locked_until); end if;
+  return json_build_object('result', 'ng');
+end $$;
+
+do $$ begin
+  revoke all on function public.set_my_pin(text) from public, anon;
+  grant execute on function public.set_my_pin(text) to authenticated;
+  revoke all on function public.has_my_pin() from public, anon;
+  grant execute on function public.has_my_pin() to authenticated;
+  revoke all on function public.pin_verify(text, text) from public, anon, authenticated;
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant execute on function public.pin_verify(text, text) to service_role;
+  end if;
+end $$;

@@ -167,12 +167,35 @@
       ops.push({ op: 'create', table: 'teams', id: team, data: { name: A.lteamName(team), short_name: (A.myTeam() || {}).short_name || '', is_own: '1' } });
     }
     if (['player', 'ob'].includes(m.position_type) && !S.players.some((p) => p.member_id === m.user_id)) {
-      ops.push({ op: 'create', table: 'players', data: { team_id: team, name: m.name, kana: m.kana || '', member_id: m.user_id, active: m.position_type === 'ob' ? '0' : '1' } });
+      // 名簿に同じ名前（または読み）の選手がひとりだけいて、まだだれとも紐付いていなければ、その選手と紐付ける
+      const key = (x) => A.kanaNorm(String(x || '').normalize('NFKC'));
+      const same = S.players.filter((p) => p.team_id === team && !p.member_id && !p._hidden && (key(p.name) === key(m.name) || (m.kana && p.kana && key(p.kana) === key(m.kana))));
+      if (same.length === 1) ops.push({ op: 'update', table: 'players', id: same[0].id, data: { member_id: m.user_id } });
+      else ops.push({ op: 'create', table: 'players', data: { team_id: team, name: m.name, kana: m.kana || '', member_id: m.user_id, active: m.position_type === 'ob' ? '0' : '1' } });
     }
     if (!ops.length) return false;
     await rawBatch(team, ops);
     return true;
   }
+
+  // マイページ：自分のアカウントを、名簿の別の選手と紐付け直す
+  // それまで紐付いていた選手は、試合などで使われていなければ名簿から消し、使われていれば紐付けだけ外す
+  A.linkPlayer = async (playerId) => {
+    const m = A.L.member;
+    if (!m || !A.S || A.viewingOther() || !A.canWriteTeam()) throw new Error('紐付けを変更できません');
+    const to = (A.S.players || []).find((p) => p.id === playerId && p.team_id === m.team_id);
+    if (!to || (to.member_id && to.member_id !== m.user_id)) throw new Error('その選手は選べません');
+    const ops = [];
+    const old = (A.S.players || []).find((p) => p.member_id === m.user_id && p.id !== playerId);
+    if (old) {
+      const used = Object.entries(A.S).some(([k, v]) => !['players', 'player_numbers', 'players_deleted'].includes(k) && Array.isArray(v) && JSON.stringify(v).includes(old.id));
+      ops.push(used ? { op: 'update', table: 'players', id: old.id, data: { member_id: '' } } : { op: 'delete', table: 'players', id: old.id });
+    }
+    ops.push({ op: 'update', table: 'players', id: to.id, data: { member_id: m.user_id } });
+    await rawBatch(m.team_id, ops);
+    A.S = await loadState();
+    if (A.me) Object.assign(A.me, buildMe()); else A.me = buildMe();
+  };
 
   // マイページで名前・読みを変えたら、チームの選手名簿（BASELINE の players）にも反映する
   A.syncPlayerName = async () => {
