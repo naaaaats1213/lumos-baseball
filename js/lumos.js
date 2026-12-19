@@ -26,6 +26,11 @@
   const M = () => A.L.member || {};
   const isAdmin = () => !!M().is_admin;
   const isStaff = () => !!M().staff_store_id || isAdmin();
+  const isDev = () => !!M().is_developer;
+  const DEMO_URL = 'https://naaaaats1213.github.io/lumos-baseball/';
+  const SR_STATUS = { new: '新規', accepted: '対応中', configured: '設定変更済み', tested: 'デモで確認済み', done: '完了', rejected: '見送り', cancelled: '取り下げ' };
+  const SR_NOTE = 'メールアドレスの変更はアプリ開発側で設定を変更する必要があります。Halo担当者に直接ご連絡ください。';
+  const appSetting = async (keys) => { const r = chk(await A.sb.from('app_settings').select('*').in('key', keys)) || []; return Object.fromEntries(r.map((x) => [x.key, x.value])); };
 
   // ---------- 名前（姓・名）と読み（カタカナ） ----------
   // 保存は「姓 名」「セイ メイ」（間は半角スペース）。読みはひらがな・半角カナで入れてもカタカナにそろえる
@@ -67,6 +72,8 @@
     ]);
     const [coupons, rules, posts, applies, grounds, slots, live] = q.map((r) => { try { return chk(r); } catch (e) { return []; } });
     Object.assign(A.X, { coupons: coupons || [], rules: rules || [], posts: posts || [], applies: applies || [], grounds: grounds || [], slots: slots || [], live: live || [] });
+    A.X.devNew = 0;
+    if (A.L.member.is_developer) { try { A.X.devNew = (chk(await A.sb.from('sender_requests').select('id').eq('status', 'new')) || []).length; } catch (e) { /* noop */ } }
   };
   const load0 = A.load;
   A.load = async () => {
@@ -314,11 +321,103 @@
     document.getElementById('sout').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin('top'); };
   };
 
+  // ---------- Halo担当者：差出人メールアドレスの変更依頼 ----------
+  async function drawDevRequests(box) {
+    if (!box) return;
+    const [list, st] = await Promise.all([A.sb.from('sender_requests').select('*').order('created_at', { ascending: false }).limit(30).then(chk), appSetting(['sender_email', 'sender_name', 'halo_contact'])]);
+    const ids = [...new Set((list || []).map((r) => r.requested_by).filter(Boolean))];
+    const mem = ids.length ? (chk(await A.sb.from('members').select('user_id,name,email').in('user_id', ids)) || []) : [];
+    const who = (id) => mem.find((m) => m.user_id === id) || {};
+    const open = (list || []).filter((r) => !['done', 'rejected', 'cancelled'].includes(r.status));
+    const STEPS = [['accepted', '1. 受け付けた'], ['configured', '2. 設定を変更した'], ['tested', '3. デモで確認した'], ['done', '4. 依頼者に連絡した（完了）']];
+    const order = ['new', 'accepted', 'configured', 'tested', 'done'];
+    const card = (r) => {
+      const w = who(r.requested_by);
+      const idx = order.indexOf(r.status);
+      return `<div class="card lz-req ${r.status}">
+        <div class="lz-row"><div><div class="title">${esc(r.sender_email)}</div><div class="small muted">表示名：${esc(r.sender_name || '（未指定）')}・依頼 ${esc(A.fmtDT(r.created_at))}</div></div><span class="lz-tag ${r.status === 'new' ? 'lz-new' : ''}">${esc(SR_STATUS[r.status])}</span></div>
+        <div class="small">依頼者：${esc(w.name || '')}（${esc(storeName(r.store_id) || 'LUMOS')}）<br>連絡先：${esc(r.contact || w.email || '')}${r.note ? `<br>メモ：${esc(r.note)}` : ''}</div>
+        ${['rejected', 'cancelled', 'done'].includes(r.status) ? (r.dev_note ? `<div class="small muted">対応メモ：${esc(r.dev_note)}</div>` : '') : `
+        <ol class="lz-steps">${STEPS.map(([k, l], i) => `<li class="${order.indexOf(k) <= idx ? 'ok' : ''}"><span>${l}</span>${order.indexOf(k) === idx + 1 ? `<button class="sm primary" data-sr="${esc(r.id)}" data-to="${k}">${k === 'done' ? '完了にする' : 'できた'}</button>` : ''}</li>`).join('')}</ol>
+        <div class="lz-howto small">
+          <b>設定の変更</b>：<a href="https://supabase.com/dashboard/project/biqdgklwcoyxvvuzvyyj/auth/smtp" target="_blank" rel="noopener">SupabaseのSMTP設定</a>で Sender email を <code>${esc(r.sender_email)}</code>、Sender name を <code>${esc(r.sender_name || 'LUMOS')}</code> にする（パスワードは依頼者から直接受け取り、ここには書かない）<br>
+          <b>デモで確認</b>：<button class="sm" data-test="1">自分にテストメールを送る</button> <a class="btn sm" href="${DEMO_URL}" target="_blank" rel="noopener">デモを開く</a>
+        </div>
+        <label class="small">対応メモ<input data-note="${esc(r.id)}" value="${esc(r.dev_note || '')}" placeholder="例：12/20 設定済み、テスト送信OK"></label>
+        <div class="actions"><button class="sm ghost" data-sr="${esc(r.id)}" data-to="rejected">見送る</button></div>`}
+      </div>`;
+    };
+    box.innerHTML = `<h2>差出人メールアドレスの変更依頼${open.length ? `<span class="lz-tag lz-new">未完了 ${open.length}件</span>` : ''}</h2>
+      <div class="card small">いまの差出人：<b>${esc(st.sender_email || 'Supabase標準（未設定）')}</b>${st.sender_name ? `（${esc(st.sender_name)}）` : ''}</div>
+      ${open.map(card).join('') || '<div class="card muted small">対応中の依頼はありません。</div>'}
+      ${(list || []).length > open.length ? A.fsec('終わった依頼', `${(list || []).length - open.length}件`, (list || []).filter((r) => !open.includes(r)).map(card).join('')) : ''}
+      <div class="card"><label class="small">店舗の画面に出す Halo担当者の連絡先<input id="haloContact" value="${esc(st.halo_contact || '')}" placeholder="例：Halo 永松（電話・メール・LINEなど）"></label><div class="actions"><button class="sm" id="saveContact">保存</button></div></div>`;
+    const setStatus = async (id, to) => {
+      const r = list.find((x) => x.id === id);
+      const note = (box.querySelector(`[data-note="${id}"]`) || {}).value || r.dev_note || null;
+      if (to === 'rejected' && !A.confirm('この依頼を見送りにしますか？')) return;
+      if (to === 'done' && !A.confirm(`依頼者に連絡しましたか？\n完了にすると、いまの差出人を「${r.sender_email}」として記録します。`)) return;
+      chk(await A.sb.from('sender_requests').update({ status: to, dev_note: note }).eq('id', id));
+      if (to === 'done') {
+        chk(await A.sb.from('app_settings').upsert([{ key: 'sender_email', value: r.sender_email, updated_by: M().user_id }, { key: 'sender_name', value: r.sender_name || 'LUMOS', updated_by: M().user_id }], { onConflict: 'key' }));
+      }
+      A.toast(`「${SR_STATUS[to]}」にしました`);
+      await A.loadExtra(); drawDevRequests(box); A.render();
+    };
+    box.querySelectorAll('[data-sr]').forEach((b) => (b.onclick = () => setStatus(b.dataset.sr, b.dataset.to).catch((e) => A.toast(e.message, true))));
+    box.querySelectorAll('[data-test]').forEach((b) => (b.onclick = async () => {
+      try {
+        chk(await A.sb.auth.signInWithOtp({ email: M().email, options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname } }));
+        A.toast(`${M().email} にテストのログインメールを送りました。差出人と文面を確かめてください`);
+      } catch (e) { A.toast(e.message, true); }
+    }));
+    box.querySelector('#saveContact').onclick = async () => {
+      try { chk(await A.sb.from('app_settings').upsert({ key: 'halo_contact', value: box.querySelector('#haloContact').value.trim(), updated_by: M().user_id }, { onConflict: 'key' })); A.toast('保存しました'); } catch (e) { A.toast(e.message, true); }
+    };
+  }
+
+  // ---------- 店舗の画面：お客様へ送られるメールアドレス（差出人） ----------
+  async function drawSenderBox(box) {
+    if (!box) return;
+    const [list, st] = await Promise.all([A.sb.from('sender_requests').select('*').order('created_at', { ascending: false }).limit(5).then(chk), appSetting(['sender_email', 'sender_name', 'halo_contact'])]);
+    const open = (list || []).filter((r) => !['done', 'rejected', 'cancelled'].includes(r.status));
+    box.innerHTML = `<h2>お客様へ送られるメールアドレス（差出人）</h2>
+      <div class="card">
+        <div class="small">会員の登録・ログインのときにお客様へ届くメールの差出人です。ログインに使うメールアドレスとは別のものです。</div>
+        <div style="margin-top:6px">いまの差出人：<b>${esc(st.sender_email || '未設定（仮の送信元から送っています）')}</b>${st.sender_name ? `（表示名：${esc(st.sender_name)}）` : ''}</div>
+        ${open.map((r) => `<div class="lz-row small" style="margin-top:8px"><div>依頼中：<b>${esc(r.sender_email)}</b>（${esc(A.fmtDT(r.created_at))}）</div><span class="lz-tag">${esc(SR_STATUS[r.status])}</span></div>`).join('')}
+        <div class="lz-note small">${esc(SR_NOTE)}${st.halo_contact ? `<br>Halo担当者の連絡先：<b>${esc(st.halo_contact)}</b>` : ''}</div>
+        <div class="actions"><button class="sm primary" id="srNew">差出人のメールアドレスを登録する</button></div>
+      </div>`;
+    box.querySelector('#srNew').onclick = () => {
+      A.sheet(`<h2>差出人のメールアドレスを登録</h2>
+        <p class="small">お客様へ送られるメールの差出人にしたいアドレスを登録してください。ログインに使うメールアドレスとは別のものです。</p>
+        <form id="srf">
+          <label>差出人にするメールアドレス<input type="email" name="sender_email" required placeholder="例：lumos.bar@gmail.com"></label>
+          <label>差出人の表示名<input name="sender_name" maxlength="40" value="LUMOS" placeholder="例：LUMOS"></label>
+          <label>連絡先（Halo担当者から連絡するときの、担当者名と電話番号またはメール）<input name="contact" maxlength="100" required placeholder="例：山田 090-0000-0000"></label>
+          <label>メモ（任意）<textarea name="note" rows="2"></textarea></label>
+          <p class="small st-no">このアプリには、メールのパスワードを入力しないでください。設定に必要なことは、Halo担当者から直接ご案内します。</p>
+          <div class="actions"><button class="primary">登録する</button></div>
+        </form>`);
+      document.getElementById('srf').onsubmit = async (e) => {
+        e.preventDefault();
+        const v = A.form(e.target);
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.sender_email)) { A.toast('メールアドレスの形が正しくありません', true); return; }
+        try {
+          chk(await A.sb.from('sender_requests').insert({ sender_email: v.sender_email, sender_name: v.sender_name || 'LUMOS', contact: v.contact, note: v.note, store_id: M().staff_store_id || null }));
+          A.sheet(`<h2>登録しました</h2><p>${esc(SR_NOTE)}</p>${st.halo_contact ? `<p>Halo担当者の連絡先：<b>${esc(st.halo_contact)}</b></p>` : ''}<p class="small muted">設定が終わると、この画面の「いまの差出人」が変わります。</p>`);
+          drawSenderBox(box);
+        } catch (x) { A.toast(x.message, true); }
+      };
+    };
+  }
+
   // ---------- 開発者メニュー（管理者のみ） ----------
   A.views.dev = {
     tab: 'mypage',
     render() {
-      if (!isAdmin()) return '<div class="card">開発者メニューは、LUMOSの管理者のみ使えます。</div>';
+      if (!isAdmin() && !isDev()) return '<div class="card">開発者メニューは、Halo担当者とLUMOSの管理者のみ使えます。</div>';
       const on = document.body.classList.contains('lz-check-overflow');
       return {
         html: `<h1>開発者メニュー</h1>
@@ -327,13 +426,15 @@
           <div>接続先：${esc((window.LUMOS_CONFIG || {}).url || '')}</div>
           <div>接続確認：<b id="dvConn">確認中…</b></div>
         </div>
-        <a class="card link" href="#/admin"><div class="title">LUMOS 管理</div><div class="small muted">チーム・会員・店舗スタッフの承認・クーポンの出し方</div></a>
+        ${isDev() ? '<section class="lz-sec" id="devReq"><h2>差出人メールアドレスの変更依頼</h2><div class="muted small">読み込み中…</div></section>' : ''}
+        ${isAdmin() ? '<a class="card link" href="#/admin"><div class="title">LUMOS 管理</div><div class="small muted">チーム・会員・店舗スタッフの承認・クーポンの出し方</div></a>' : ''}
         <a class="card link" href="#/store"><div class="title">店舗の画面</div><div class="small muted">会員番号でクーポンを確認・使用済みにする</div></a>
         <a class="card link" href="#/home"><div class="title">会員の画面</div></a>
         <div class="card"><label class="lz-check"><input type="checkbox" id="dvOv" ${on ? 'checked' : ''}><span><b>文字のはみ出しチェック</b><span class="small muted">枠からはみ出している文字・ボタンを赤い線で囲みます（この端末だけ）</span></span></label>
           <div id="dvOvN" class="small"></div></div>
         <button class="block" data-act="logout">ログアウト</button>`,
         after: (root) => {
+          if (isDev()) drawDevRequests(root.querySelector('#devReq'));
           A.sb.from('stores').select('id', { count: 'exact', head: true }).then((r) => { const el = root.querySelector('#dvConn'); if (el) el.textContent = r.error ? `エラー：${r.error.message}` : 'OK'; });
           const cb = root.querySelector('#dvOv');
           const mark = () => { const n = A.markOverflow(); root.querySelector('#dvOvN').textContent = cb.checked ? `この画面ではみ出し ${n} か所` : ''; };
@@ -624,6 +725,7 @@
           <a class="card link" href="#/shared"><div class="title">他チームの記録</div></a>
           ${isStaff() ? `<a class="card link" href="#/store"><div class="title">店舗：クーポンの確認</div><div class="small muted">会員番号でクーポンを確認し、使用済みにする</div></a>` : ''}
           ${isAdmin() ? `<a class="card link" href="#/admin"><div class="title">LUMOS 管理</div><div class="small muted">チーム・会員・クーポンの出し方・店舗</div></a>` : ''}
+          ${isDev() ? `<a class="card link" href="#/dev"><div class="title">開発者メニュー（Halo）</div><div class="small muted">差出人メールアドレスの変更依頼・接続確認</div></a>` : ''}
           <button class="block" data-act="logout" style="margin-top:8px">ログアウト</button>
         </section>`,
         after: (root) => {
@@ -659,6 +761,7 @@
           <label>会員番号<input name="no" inputmode="numeric" required placeholder="会員証の MEMBER No."></label>
           <div class="actions"><button class="primary">確認する</button></div></form></div>
         <div id="sres"></div>
+        <section class="lz-sec" id="senderBox"></section>
         ${M().position_type === 'staff' ? '<button class="block" id="sLogout" style="margin-top:16px">ログアウト</button>' : ''}`,
         after: (root) => {
           const res = root.querySelector('#sres');
@@ -676,6 +779,7 @@
               try { chk(await A.sb.rpc('use_coupon', { p_coupon_id: b.dataset.use, p_store_id: store })); A.toast('使用済みにしました'); await show(no, store); } catch (x) { A.toast(x.message, true); }
             }));
           };
+          drawSenderBox(root.querySelector('#senderBox')).catch(() => {});
           const lo = root.querySelector('#sLogout');
           if (lo) lo.onclick = async () => { if (!A.confirm('ログアウトしますか？')) return; await A.sb.auth.signOut(); A.L.member = null; A.me = null; A.renderLogin('top'); };
           root.querySelector('#sf').onsubmit = async (e) => {
@@ -836,6 +940,10 @@
     if (who) who.textContent = `${M().name || ''}${M().is_admin ? '（管理者）' : M().is_team_leader ? '（代表）' : M().position_type === 'supporter' ? '（応援者）' : M().position_type === 'staff' ? `（${storeName(M().staff_store_id)}）` : ''}`;
     if (who) who.setAttribute('href', staffOnly ? '#/store' : '#/mypage');
     const b = document.getElementById('banner');
+    if (!A.viewingOther() && M().is_developer && A.X.devNew > 0 && A.route().name !== 'dev') {
+      b.innerHTML = `<span>新規の依頼が届いています（${A.X.devNew}件）</span> <a class="btn sm" href="#/dev">開く</a>`;
+      b.hidden = false; b.dataset.lz = 'dev';
+    } else if (b.dataset.lz === 'dev') { b.hidden = true; b.dataset.lz = ''; }
     if (A.viewingOther()) {
       b.innerHTML = `<span>${esc(A.lteamName(A.L.viewTeam))} の記録を表示中（見るだけ）</span> <button class="sm" id="backOwn">自チームに戻る</button>`;
       b.hidden = false;

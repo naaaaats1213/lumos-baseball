@@ -61,6 +61,8 @@ create table if not exists members (
 alter table members add column if not exists requested_store_id uuid references stores(id);
 -- 読み方（カタカナ。姓と名の間は半角スペース）
 alter table members add column if not exists kana text;
+-- Halo担当者（アプリの開発・設定変更をする人）。SQL でのみ指定する（アプリの画面からは付けられない）
+alter table members add column if not exists is_developer boolean not null default false;
 alter table members drop constraint if exists members_position_type_check;
 alter table members add constraint members_position_type_check check (position_type in ('player', 'ob', 'supporter', 'staff'));
 
@@ -211,6 +213,10 @@ create or replace function me_can_write_team(t uuid) returns boolean language sq
   select exists (select 1 from members where user_id = auth.uid() and status = 'active'
     and (is_admin or (team_id = t and position_type in ('player', 'ob'))))
 $$;
+create or replace function me_is_developer() returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select is_developer from members where user_id = auth.uid() and status = 'active'), false)
+$$;
+
 create or replace function me_active() returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from members where user_id = auth.uid() and status = 'active')
 $$;
@@ -238,7 +244,7 @@ drop policy if exists teams_w on teams;        create policy teams_w on teams fo
 -- 会員：自分の行は読める・登録できる。同じチームの会員は読める。管理者・店舗スタッフは全員読める
 drop policy if exists members_r on members;
 create policy members_r on members for select to authenticated using (
-  user_id = auth.uid() or me_is_admin() or me_staff_store() is not null or (team_id is not null and team_id = me_team()));
+  user_id = auth.uid() or me_is_admin() or me_is_developer() or me_staff_store() is not null or (team_id is not null and team_id = me_team()));
 drop policy if exists members_ins on members;
 create policy members_ins on members for insert to authenticated with check (
   user_id = auth.uid());
@@ -258,6 +264,10 @@ begin
     new.team_id := old.team_id;
     new.position_type := old.position_type;
     new.requested_store_id := old.requested_store_id;
+  end if;
+  -- Halo担当者は、アプリの画面からは誰も変えられない（管理者も）
+  if auth.uid() is not null then
+    new.is_developer := old.is_developer;
     new.member_no := old.member_no;
     new.email := old.email;
   end if;
@@ -270,6 +280,7 @@ create trigger trg_members_guard before update on members for each row execute f
 -- 会員登録のときは、権限の列を必ず初期値にする（管理者・店舗スタッフは admin.sql で指定する）
 create or replace function members_insert_guard() returns trigger language plpgsql security definer set search_path = public as $$
 begin
+  if auth.uid() is not null then new.is_developer := false; end if;
   if auth.uid() is not null and not me_is_admin() then
     new.is_admin := false;
     new.is_team_leader := false;
@@ -626,6 +637,59 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- ============================================================
+-- 10f. 差出人メールアドレスの変更依頼（店舗 → Halo担当者）と、アプリ全体の設定
+-- ============================================================
+
+-- アプリ全体の設定（いまの差出人、Halo担当者の連絡先など）。読むのは会員、書くのは Halo担当者
+create table if not exists app_settings (
+  key text primary key,
+  value text,
+  updated_at timestamptz not null default now(),
+  updated_by uuid
+);
+alter table app_settings enable row level security;
+drop policy if exists as_r on app_settings; create policy as_r on app_settings for select to authenticated using (me_active());
+drop policy if exists as_w on app_settings; create policy as_w on app_settings for all to authenticated using (me_is_developer()) with check (me_is_developer());
+
+-- お客様へ送られるメール（ログイン・登録のメール）の差出人を変えてほしい、という依頼
+-- status: new=新規 / accepted=対応中 / configured=設定変更済み / tested=デモで確認済み / done=連絡済み（完了）/ rejected=見送り / cancelled=取り下げ
+create table if not exists sender_requests (
+  id uuid primary key default gen_random_uuid(),
+  requested_by uuid default auth.uid() references members(user_id) on delete set null,
+  store_id uuid references stores(id),
+  sender_email text not null,
+  sender_name text,
+  contact text,
+  note text,
+  status text not null default 'new' check (status in ('new', 'accepted', 'configured', 'tested', 'done', 'rejected', 'cancelled')),
+  dev_note text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  done_at timestamptz
+);
+alter table sender_requests enable row level security;
+-- 見られるのは、依頼した本人・LUMOSの管理者・店舗スタッフ・Halo担当者
+drop policy if exists sr_r on sender_requests;
+create policy sr_r on sender_requests for select to authenticated using (requested_by = auth.uid() or me_is_admin() or me_is_developer() or me_staff_store() is not null);
+-- 依頼できるのは、LUMOSの管理者と店舗スタッフ（新規の状態でだけ）
+drop policy if exists sr_ins on sender_requests;
+create policy sr_ins on sender_requests for insert to authenticated with check ((me_is_admin() or me_staff_store() is not null) and requested_by = auth.uid() and status = 'new');
+-- 進めるのは Halo担当者。依頼した本人は「取り下げ」だけできる
+drop policy if exists sr_upd on sender_requests;
+create policy sr_upd on sender_requests for update to authenticated using (me_is_developer() or requested_by = auth.uid())
+  with check (me_is_developer() or (requested_by = auth.uid() and status = 'cancelled'));
+create or replace function sender_requests_touch() returns trigger language plpgsql as $$
+begin
+  new.updated_at := now();
+  if new.status = 'done' and old.status is distinct from 'done' then new.done_at := now(); end if;
+  return new;
+end $$;
+drop trigger if exists trg_sr_touch on sender_requests;
+create trigger trg_sr_touch before update on sender_requests for each row execute function sender_requests_touch();
+grant select, insert, update, delete on app_settings, sender_requests to authenticated;
+revoke all on app_settings, sender_requests from anon;
+
+-- ============================================================
 -- 10d. 関数を呼べる人を絞る（ログインしていない人は呼べない。トリガー用の関数は外から呼べない）
 -- ============================================================
 do $$
@@ -635,11 +699,11 @@ begin
     'me_team()', 'me_is_admin()', 'me_is_leader()', 'me_staff_store()', 'me_can_write_team(uuid)', 'me_active()',
     'team_record_visible(uuid, text)', 'team_shared_records(uuid)', 'set_team_privacy(uuid, boolean, boolean)',
     'issue_game_coupons(text, jsonb)', 'issue_match_coupons(uuid)', 'use_coupon(uuid, uuid)', 'void_coupon(uuid)',
-    'find_member_by_no(integer)', 'apply_batch(uuid, jsonb)', 'live_now()'] loop
+    'find_member_by_no(integer)', 'apply_batch(uuid, jsonb)', 'live_now()', 'me_is_developer()'] loop
     execute format('revoke all on function public.%s from public, anon', f);
     execute format('grant execute on function public.%s to authenticated', f);
   end loop;
-  foreach f in array array['members_guard()', 'members_insert_guard()', 'team_records_guard()'] loop
+  foreach f in array array['members_guard()', 'members_insert_guard()', 'team_records_guard()', 'sender_requests_touch()'] loop
     execute format('revoke all on function public.%s from public, anon, authenticated', f);
   end loop;
   -- 共有URLはログインなしで開くため、game_view だけは anon も呼べる（中で共有の値か権限を確かめる）
