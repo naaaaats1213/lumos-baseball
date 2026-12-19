@@ -1055,3 +1055,211 @@ begin
     execute format('revoke all on function public.%s from public, anon, authenticated', f);
   end loop;
 end $$;
+
+-- ============================================================
+-- 10i. 応援のコメント・公開/非公開、応援ptの使う/使わない、利用規約の同意
+-- ============================================================
+
+-- 応援ptを使うかどうか。app_settings の pt_enabled が 'true' のときだけ使える（本番は確認が終わるまで使わない）
+create or replace function pt_on() returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select value = 'true' from app_settings where key = 'pt_enabled'), false)
+$$;
+
+-- 応援のコメント（100文字まで）と、公開/非公開（送る人が選ぶ。選手名を非公開にしているチームの選手あては公開しない）
+alter table cheers add column if not exists message text;
+alter table cheers add column if not exists is_public boolean not null default false;
+do $$ begin
+  alter table cheers add constraint cheers_message_len check (message is null or char_length(message) <= 100);
+exception when duplicate_object then null; end $$;
+create index if not exists ix_cheers_public on cheers(created_at desc) where is_public;
+
+-- 利用規約の同意（版と日時）
+alter table members add column if not exists terms_version text;
+alter table members add column if not exists terms_agreed_at timestamptz;
+
+create or replace function agree_terms(p_version text) returns void language sql security definer set search_path = public as $$
+  update members set terms_version = left(p_version, 40), terms_agreed_at = now() where user_id = auth.uid()
+$$;
+
+create or replace function my_pt() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me members; b record; tb record; res jsonb;
+begin
+  select * into me from members where user_id = auth.uid() and status = 'active';
+  if me.user_id is null then raise exception 'ログインしてください'; end if;
+  if not pt_on() then return jsonb_build_object('enabled', false, 'balance', 0); end if;
+  select * into b from pt_balance_of(me.user_id, null);
+  res := jsonb_build_object('enabled', true, 'balance', b.balance, 'next_expiry', b.next_expiry, 'frozen', me.pt_frozen,
+    'lots', coalesce((select jsonb_agg(jsonb_build_object('remaining', remaining, 'expires_at', expires_at, 'source', source) order by expires_at)
+      from pt_lots where member_id = me.user_id and remaining > 0 and voided_at is null and expires_at > now()), '[]'::jsonb),
+    'events', coalesce((select jsonb_agg(e order by e.created_at desc) from (
+      select ev.kind, ev.amount, ev.created_at, s.name as store_name from pt_events ev left join stores s on s.id = ev.store_id
+      where ev.member_id = me.user_id order by ev.created_at desc limit 30) e), '[]'::jsonb));
+  if me.team_id is not null and (me.is_team_leader or me.is_admin) then
+    select * into tb from pt_balance_of(null, me.team_id);
+    res := res || jsonb_build_object('team', jsonb_build_object('balance', tb.balance, 'next_expiry', tb.next_expiry));
+  end if;
+  return res;
+end $$;
+
+-- 応援を送る（コメント・公開/非公開つき）
+create or replace function cheer_send(p_to_member uuid, p_to_team uuid, p_pt int, p_anonymous boolean, p_message text, p_public boolean) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare me members; tm members; tt teams; cid uuid; piece jsonb; pt int := coalesce(p_pt, 0);
+  msg text := nullif(btrim(coalesce(p_message, '')), ''); pub boolean := coalesce(p_public, false);
+begin
+  select * into me from members where user_id = auth.uid() and status = 'active';
+  if me.user_id is null then raise exception 'ログインしてください'; end if;
+  if (p_to_member is null) = (p_to_team is null) then raise exception '応援する相手を1つ選んでください'; end if;
+  if msg is not null and char_length(msg) > 100 then raise exception 'コメントは100文字までです'; end if;
+  if p_to_member is not null then
+    select * into tm from members where user_id = p_to_member and status = 'active' and position_type in ('player', 'ob');
+    if tm.user_id is null then raise exception 'その選手には応援を送れません'; end if;
+    if tm.user_id = me.user_id then raise exception '自分には応援を送れません'; end if;
+    select * into tt from teams where id = tm.team_id;
+    if tt.hide_players and not (tm.team_id = me.team_id or me.is_admin) then raise exception 'その選手には応援を送れません'; end if;
+    if tt.hide_players then pub := false; end if;  -- 選手名を非公開にしているチームの選手あては公開しない
+  else
+    select * into tt from teams where id = p_to_team and active;
+    if tt.id is null then raise exception 'そのチームには応援を送れません'; end if;
+  end if;
+  if pt <> 0 then
+    if not pt_on() then raise exception '応援ptは、まだ使えません'; end if;
+    if pt < 500 or pt > 10000 or pt % 500 <> 0 then raise exception '応援ptは500〜10,000ptの間で、500pt単位で選んでください'; end if;
+    if me.pt_frozen then raise exception 'このアカウントのptは利用を止めています。LUMOSの管理者に連絡してください'; end if;
+    if tm.user_id is not null and tm.pt_frozen then raise exception 'その選手は、いまptを受け取れません'; end if;
+  end if;
+  insert into cheers (from_member, anonymous, to_member, to_team, pt, message, is_public)
+  values (me.user_id, coalesce(p_anonymous, false), p_to_member, p_to_team, pt, msg, pub) returning id into cid;
+  if pt > 0 then
+    for piece in select * from jsonb_array_elements(pt_take(me.user_id, null, pt)) loop
+      insert into pt_lots (member_id, team_id, amount, remaining, purchased_at, expires_at, source, from_lot)
+      select p_to_member, p_to_team, (piece->>'amount')::int, (piece->>'amount')::int, l.purchased_at, (piece->>'expires_at')::timestamptz, 'cheer', l.id
+      from pt_lots l where l.id = (piece->>'lot')::uuid;
+    end loop;
+    insert into pt_events (kind, member_id, amount, by_member, cheer_id) values ('cheer_out', me.user_id, pt, me.user_id, cid);
+    insert into pt_events (kind, member_id, team_id, amount, by_member, cheer_id) values ('cheer_in', p_to_member, p_to_team, pt, me.user_id, cid);
+  end if;
+  return cid;
+end $$;
+
+-- 届いた応援（自分あて・チームあて）
+create or replace function cheer_inbox() returns table (id uuid, from_name text, to_kind text, pt int, message text, is_public boolean, created_at timestamptz, seen boolean)
+language sql stable security definer set search_path = public as $$
+  select c.id, case when c.anonymous then null else f.name end, case when c.to_member is not null then 'me' else 'team' end,
+    c.pt, c.message, c.is_public, c.created_at, c.seen_at is not null
+  from cheers c join members f on f.user_id = c.from_member
+  where me_active() and (c.to_member = auth.uid() or (c.to_team is not null and c.to_team = me_team()))
+  order by c.created_at desc limit 100
+$$;
+
+-- 公開の応援（ログインした会員が見られる）。p_team を入れると、そのチームとチームの選手あてだけ
+create or replace function cheers_public(p_team uuid default null, p_limit int default 30)
+returns table (id uuid, from_name text, to_name text, to_kind text, team_id uuid, team_name text, message text, created_at timestamptz, can_hide boolean)
+language sql stable security definer set search_path = public as $$
+  select c.id, case when c.anonymous then null else f.name end, coalesce(m.name, t.name), case when c.to_member is not null then 'player' else 'team' end,
+    t.id, t.name, c.message, c.created_at,
+    (c.from_member = auth.uid() or c.to_member = auth.uid() or (c.to_team is not null and c.to_team = me_team() and me_is_leader()) or me_is_admin())
+  from cheers c join members f on f.user_id = c.from_member
+    left join members m on m.user_id = c.to_member
+    join teams t on t.id = coalesce(c.to_team, m.team_id)
+  where me_active() and c.is_public and t.active
+    and (c.to_member is null or not t.hide_players or t.id = me_team() or me_is_admin())
+    and (p_team is null or t.id = p_team)
+  order by c.created_at desc limit least(coalesce(p_limit, 30), 100)
+$$;
+
+-- 公開をやめる（送った人・受け取った人（チームあては代表）・LUMOSの管理者）
+create or replace function cheer_hide(p_id uuid) returns void language plpgsql security definer set search_path = public as $$
+begin
+  update cheers c set is_public = false where c.id = p_id
+    and (c.from_member = auth.uid() or c.to_member = auth.uid() or (c.to_team is not null and c.to_team = me_team() and me_is_leader()) or me_is_admin());
+  if not found then raise exception 'この応援の公開はやめられません'; end if;
+end $$;
+
+create or replace function pt_lookup(p_member_no int) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare m members; b record; tb record; res jsonb;
+begin
+  if not pt_on() then raise exception '応援ptは、まだ使えません'; end if;
+  if not (me_is_admin() or me_staff_store() is not null) then raise exception 'お店のスタッフのみ使えます'; end if;
+  select * into m from members where member_no = p_member_no and status = 'active';
+  if m.user_id is null then raise exception 'その会員番号の会員は見つかりません'; end if;
+  select * into b from pt_balance_of(m.user_id, null);
+  res := jsonb_build_object('user_id', m.user_id, 'member_no', m.member_no, 'name', m.name, 'balance', b.balance, 'next_expiry', b.next_expiry, 'frozen', m.pt_frozen,
+    'team_name', (select name from teams where id = m.team_id), 'is_leader', m.is_team_leader);
+  if m.team_id is not null and m.is_team_leader then
+    select * into tb from pt_balance_of(null, m.team_id);
+    res := res || jsonb_build_object('team_balance', tb.balance, 'team_next_expiry', tb.next_expiry);
+  end if;
+  return res;
+end $$;
+
+create or replace function pt_sell(p_member_no int, p_store uuid, p_amount int) returns int
+language plpgsql security definer set search_path = public as $$
+declare m members; b int;
+begin
+  if not pt_on() then raise exception '応援ptは、まだ使えません'; end if;
+  if not (me_is_admin() or coalesce(me_staff_store() = p_store, false)) then raise exception 'この店のスタッフのみ販売できます'; end if;
+  if p_amount is null or p_amount < 500 or p_amount > 10000 or p_amount % 500 <> 0 then raise exception '販売するptは500〜10,000ptの間で、500pt単位で選んでください'; end if;
+  select * into m from members where member_no = p_member_no and status = 'active';
+  if m.user_id is null then raise exception 'その会員番号の会員は見つかりません'; end if;
+  if m.pt_frozen then raise exception 'この会員のptは利用を止めています'; end if;
+  insert into pt_lots (member_id, amount, remaining, purchased_at, expires_at, source, store_id, sold_by)
+  values (m.user_id, p_amount, p_amount, now(), now() + interval '6 months', 'purchase', p_store, auth.uid());
+  insert into pt_events (kind, member_id, amount, store_id, by_member) values ('purchase', m.user_id, p_amount, p_store, auth.uid());
+  select balance into b from pt_balance_of(m.user_id, null);
+  return b;
+end $$;
+
+create or replace function pt_use(p_member_no int, p_store uuid, p_amount int, p_team boolean) returns int
+language plpgsql security definer set search_path = public as $$
+declare m members; b int;
+begin
+  if not pt_on() then raise exception '応援ptは、まだ使えません'; end if;
+  if not (me_is_admin() or coalesce(me_staff_store() = p_store, false)) then raise exception 'この店のスタッフのみ使用済みにできます'; end if;
+  if p_amount is null or p_amount <= 0 then raise exception '使うptを入力してください'; end if;
+  select * into m from members where member_no = p_member_no and status = 'active';
+  if m.user_id is null then raise exception 'その会員番号の会員は見つかりません'; end if;
+  if m.pt_frozen then raise exception 'この会員のptは利用を止めています'; end if;
+  if coalesce(p_team, false) then
+    if not m.is_team_leader or m.team_id is null then raise exception 'チームのptを使えるのは、チームの代表だけです'; end if;
+    perform pt_take(null, m.team_id, p_amount);
+    insert into pt_events (kind, member_id, team_id, amount, store_id, by_member) values ('use', m.user_id, m.team_id, p_amount, p_store, auth.uid());
+    select balance into b from pt_balance_of(null, m.team_id);
+  else
+    perform pt_take(m.user_id, null, p_amount);
+    insert into pt_events (kind, member_id, amount, store_id, by_member) values ('use', m.user_id, p_amount, p_store, auth.uid());
+    select balance into b from pt_balance_of(m.user_id, null);
+  end if;
+  return b;
+end $$;
+
+do $$
+declare f text;
+begin
+  foreach f in array array['pt_on()', 'agree_terms(text)', 'cheer_send(uuid, uuid, integer, boolean, text, boolean)', 'cheer_inbox()',
+    'cheers_public(uuid, integer)', 'cheer_hide(uuid)'] loop
+    execute format('revoke all on function public.%s from public, anon', f);
+    execute format('grant execute on function public.%s to authenticated', f);
+  end loop;
+  -- 前の版の関数（コメントなし）は使わない
+  foreach f in array array['send_cheer(uuid, uuid, integer, boolean)', 'cheers_inbox()'] loop
+    if to_regprocedure('public.' || f) is not null then
+      execute format('revoke all on function public.%s from public, anon, authenticated', f);
+    end if;
+  end loop;
+end $$;
+
+-- 応援できる相手。public_ok：公開で送れるか（選手名を非公開にしているチームの選手は公開できない）
+create or replace function cheer_targets() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'teams', coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'short_name', t.short_name, 'public_ok', true) order by t.sort, t.name)
+      from teams t where t.active), '[]'::jsonb),
+    'players', coalesce((select jsonb_agg(jsonb_build_object('id', m.user_id, 'name', m.name, 'kana', m.kana, 'team_id', m.team_id, 'team_name', t.name, 'public_ok', not t.hide_players) order by t.sort, m.kana, m.name)
+      from members m join teams t on t.id = m.team_id
+      where m.status = 'active' and m.position_type in ('player', 'ob') and t.active and m.user_id <> auth.uid()
+        and (not t.hide_players or m.team_id = me_team() or me_is_admin())), '[]'::jsonb))
+  where me_active()
+$$;

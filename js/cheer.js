@@ -1,4 +1,5 @@
-// LUMOS：応援と応援pt（応援する・届いた応援・ptの残高と期限・お店での販売と利用・管理）
+// LUMOS：応援（無料の応援・コメント・公開/非公開）と応援pt（ptの残高と期限・お店での販売と利用・管理）
+// 応援ptは、サーバーの設定（app_settings の pt_enabled）が 'true' のときだけ使う。本番は確認が終わるまで使わない（デモだけ使う）
 // ptは系列店で買う。系列店の飲食にだけ使え、現金には替えられない。期限は買った日から6か月（人に送っても延びない）
 (function () {
   'use strict';
@@ -11,6 +12,9 @@
   const dt = (ts) => { if (!ts) return ''; const d = new Date(Date.parse(ts) + 9 * 3600e3); return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`; };
   const STEPS = Array.from({ length: 20 }, (_, i) => (i + 1) * 500); // 500〜10,000pt（500pt単位）
   const QUICK = [500, 1000, 2000, 3000, 5000, 10000];
+  const MSG_MAX = 100;
+  const ptOn = () => !!(A.X.pt && A.X.pt.enabled);
+  A.ptOn = ptOn;
   const EV = { purchase: 'お店で購入', cheer_out: '応援で送った', cheer_in: '応援で受け取った', use: 'お店で使った', freeze: '利用停止', unfreeze: '利用停止を解除' };
 
   // ブラスバンド（ラッパ）のアイコン
@@ -21,7 +25,7 @@
     A.X.pt = null; A.X.inbox = [];
     if (!M().user_id || M().position_type === 'staff') return;
     try {
-      const [pt, inbox] = await Promise.all([A.sb.rpc('my_pt'), A.sb.rpc('cheers_inbox')]);
+      const [pt, inbox] = await Promise.all([A.sb.rpc('my_pt'), A.sb.rpc('cheer_inbox')]);
       A.X.pt = chk(pt); A.X.inbox = chk(inbox) || [];
     } catch (e) { console.error(e); }
   };
@@ -32,9 +36,12 @@
     if (!M().user_id || M().position_type === 'staff') return '';
     const pt = A.X.pt || { balance: 0 };
     const n = unseen();
-    return `<section class="lz-sec"><h2><span class="lz-trumpet">${A.trumpet(18)}</span>応援<a class="lz-more" href="#/cheers">届いた応援・pt</a></h2>
+    const left = ptOn()
+      ? `<div class="small muted">応援pt</div><div class="title">${fmt(pt.balance)} pt</div>${pt.next_expiry ? `<div class="small muted">いちばん早い期限 ${day(pt.next_expiry)}</div>` : '<div class="small muted">系列店で買えます（500pt単位）</div>'}`
+      : '<div class="small">チームや選手に、ひとことを添えて応援を送れます。</div>';
+    return `<section class="lz-sec"><h2><span class="lz-trumpet">${A.trumpet(18)}</span>応援<a class="lz-more" href="#/cheers">届いた応援${ptOn() ? '・pt' : ''}</a></h2>
       ${n ? `<a class="card link lz-alert" href="#/cheers">応援が届きました（${n}件）</a>` : ''}
-      <div class="card lz-row"><div><div class="small muted">応援pt</div><div class="title">${fmt(pt.balance)} pt</div>${pt.next_expiry ? `<div class="small muted">いちばん早い期限 ${day(pt.next_expiry)}</div>` : '<div class="small muted">系列店で買えます（500pt単位）</div>'}</div>
+      <div class="card lz-row"><div>${left}</div>
         <a class="btn primary" href="#/cheer">${A.trumpet(18)} 応援する</a></div>
     </section>`;
   };
@@ -45,11 +52,13 @@
     render() {
       return {
         html: `<h1>応援する</h1>
-        <p class="small muted">チームや選手に応援を送れます。押すだけの応援は無料です。応援ptを添えることもできます。</p>
+        <p class="small muted">チームや選手に応援を送れます。ブラスバンドのマークを押すと、相手にお知らせが届きます。ひとこと（100文字まで）を添えられます。${ptOn() ? '応援ptを添えることもできます。' : ''}</p>
         <input type="search" id="cq" placeholder="チーム名・選手名で探す" autocomplete="off" aria-label="チーム名・選手名で探す">
         <div id="clist"><p class="muted small">読み込み中…</p></div>
-        <p class="small"><a href="#/pt-terms">応援ptの決まり</a></p>`,
+        <section class="lz-sec"><h2><span class="lz-trumpet">${A.trumpet(18)}</span>みんなの応援（公開）</h2><div id="cpub" class="card"><p class="muted small">読み込み中…</p></div></section>
+        ${ptOn() ? '<p class="small"><a href="#/pt-terms">応援ptの決まり</a></p>' : ''}`,
         after: async (root) => {
+          drawPublic(root.querySelector('#cpub'));
           let T;
           try { T = chk(await A.sb.rpc('cheer_targets')) || { teams: [], players: [] }; } catch (e) { root.querySelector('#clist').innerHTML = `<div class="card st-no">${esc(A.jaError(e))}</div>`; return; }
           const q = new URLSearchParams((location.hash.split('?')[1]) || '');
@@ -73,26 +82,53 @@
     },
   };
 
+  // 公開の応援の一覧（p_team を入れると、そのチームとチームの選手あてだけ）
+  async function drawPublic(box, team) {
+    if (!box) return;
+    let rows = [];
+    try { rows = chk(await A.sb.rpc('cheers_public', { p_team: team || null, p_limit: 30 })) || []; } catch (e) { box.innerHTML = `<div class="small st-no">${esc(A.jaError(e))}</div>`; return; }
+    box.innerHTML = rows.map((c) => `<div class="lz-cheer-item lz-pub"><div class="small"><b>${esc(c.from_name ? `${c.from_name} さん` : '名前を出さない会員さん')}</b> → <b>${esc(c.to_name)}</b>${c.to_kind === 'player' ? `<span class="muted">（${esc(c.team_name)}）</span>` : ''}</div>
+        ${c.message ? `<div class="lz-msg">${esc(c.message)}</div>` : '<div class="small muted">応援を送りました</div>'}
+        <div class="lz-row small muted"><span>${esc(dt(c.created_at))}</span>${c.can_hide ? `<button type="button" class="sm ghost" data-hide="${esc(c.id)}">公開をやめる</button>` : ''}</div></div>`).join('')
+      || '<div class="muted small">まだ公開の応援はありません。</div>';
+    box.querySelectorAll('[data-hide]').forEach((b) => (b.onclick = async () => {
+      if (!A.confirm('この応援の公開をやめます（相手には届いたままです）。よろしいですか？')) return;
+      try { chk(await A.sb.rpc('cheer_hide', { p_id: b.dataset.hide })); A.toast('公開をやめました'); drawPublic(box, team); } catch (x) { A.toast(A.jaError(x), true); }
+    }));
+  }
+  A.drawPublicCheers = drawPublic;
+
   function openCheer(target) {
     const pt = A.X.pt || { balance: 0 };
     const name = target.team ? target.team.name : target.player.name;
-    const sub = target.team ? 'チームへの応援（ptはチームの代表が管理します）' : target.player.team_name;
+    const sub = target.team ? `チームへの応援${ptOn() ? '（ptはチームの代表が管理します）' : ''}` : target.player.team_name;
+    const pubOk = target.team ? true : target.player.public_ok !== false;
     let amount = 0;
     A.sheet(`<div class="lz-cheer">
       <div class="lz-cheer-to"><b>${esc(name)}</b><div class="small muted">${esc(sub)}</div></div>
-      <button type="button" class="lz-cheer-btn" id="chFree" aria-label="無料で応援する">${A.trumpet(40)}</button>
-      <div class="center"><b>押して応援（無料）</b></div>
-      <h3>応援ptを添える（500pt単位）</h3>
+      <label>ひとこと（任意・${MSG_MAX}文字まで）<textarea id="chMsg" rows="2" maxlength="${MSG_MAX}" placeholder="例：次の試合もがんばってください"></textarea></label>
+      <div class="small muted lz-count"><span id="chCnt">0</span>/${MSG_MAX}</div>
+      <div class="lz-radios">
+        <label class="lz-radio"><input type="radio" name="chPub" value="0" checked><span><b>公開しない</b><span class="small muted">　相手${target.team ? '（チーム）' : ''}にだけ届きます</span></span></label>
+        <label class="lz-radio${pubOk ? '' : ' lz-off'}"><input type="radio" name="chPub" value="1" ${pubOk ? '' : 'disabled'}><span><b>公開する</b><span class="small muted">　「みんなの応援」に出ます</span></span></label>
+      </div>
+      ${pubOk ? '' : '<div class="small muted">この選手のチームは選手名を非公開にしているので、応援は公開されません。</div>'}
+      <label class="lz-check"><input type="checkbox" id="chAnon">名前を出さずに送る</label>
+      <button type="button" class="lz-cheer-btn" id="chFree" aria-label="応援を送る">${A.trumpet(40)}</button>
+      <div class="center"><b>押して応援${ptOn() ? '（無料）' : ''}</b></div>
+      ${ptOn() ? `<h3>応援ptを添える（500pt単位）</h3>
       <div class="lz-chips">${QUICK.map((v) => `<button type="button" class="lz-chip" data-v="${v}">${fmt(v)}</button>`).join('')}</div>
       <label>そのほかのpt<select id="chSel">${A.opt('0', '選ぶ', '0')}${STEPS.map((v) => A.opt(String(v), `${fmt(v)} pt`, '')).join('')}</select></label>
       <div class="small muted">残り ${fmt(pt.balance)} pt${pt.next_expiry ? `（いちばん早い期限 ${day(pt.next_expiry)}）` : ''}。期限の早いptから使います。送ったptの期限は延びません。</div>
-      <label class="lz-check"><input type="checkbox" id="chAnon">名前を出さずに送る</label>
       <button class="primary block" id="chSend" disabled>ptを選んでください</button>
+      <p class="small"><a href="#/pt-terms">応援ptの決まり</a>（現金への払い戻しはできません）</p>` : ''}
       <p id="chErr" class="small st-no"></p>
-      <p class="small"><a href="#/pt-terms">応援ptの決まり</a>（現金への払い戻しはできません）</p>
     </div>`);
     const send = document.getElementById('chSend'), err = document.getElementById('chErr'), sel = document.getElementById('chSel');
+    const msgEl = document.getElementById('chMsg');
+    msgEl.oninput = () => { document.getElementById('chCnt').textContent = String([...msgEl.value].length); };
     const setAmt = (v) => {
+      if (!send) return;
       amount = v;
       document.querySelectorAll('.lz-chip').forEach((c) => c.classList.toggle('on', Number(c.dataset.v) === v));
       if (!QUICK.includes(v)) sel.value = String(v); else sel.value = '0';
@@ -100,20 +136,24 @@
       err.textContent = v > (pt.balance || 0) ? `ptが足りません（残り ${fmt(pt.balance)} pt）。系列店で買えます` : '';
     };
     document.querySelectorAll('.lz-chip').forEach((c) => (c.onclick = () => setAmt(amount === Number(c.dataset.v) ? 0 : Number(c.dataset.v))));
-    sel.onchange = () => setAmt(Number(sel.value));
+    if (sel) sel.onchange = () => setAmt(Number(sel.value));
     const go = async (v) => {
       err.textContent = '';
       if (v > (pt.balance || 0)) { err.textContent = `ptが足りません（残り ${fmt(pt.balance)} pt）。系列店で買えます`; return; }
+      const msg = msgEl.value.trim();
+      if ([...msg].length > MSG_MAX) { err.textContent = `ひとことは${MSG_MAX}文字までです`; return; }
+      const pub = (document.querySelector('input[name="chPub"]:checked') || {}).value === '1';
       if (v && !A.confirm(`${name} に ${fmt(v)} pt の応援を送ります。送ったptは戻せません。よろしいですか？`)) return;
       try {
-        chk(await A.sb.rpc('send_cheer', { p_to_member: target.player ? target.player.id : null, p_to_team: target.team ? target.team.id : null, p_pt: v, p_anonymous: document.getElementById('chAnon').checked }));
+        chk(await A.sb.rpc('cheer_send', { p_to_member: target.player ? target.player.id : null, p_to_team: target.team ? target.team.id : null, p_pt: v, p_anonymous: document.getElementById('chAnon').checked, p_message: msg, p_public: pub }));
         A.closeSheet();
         await A.loadCheer();
-        A.toast(v ? `${fmt(v)} pt の応援を送りました` : '応援を送りました');
+        A.toast(`${v ? `${fmt(v)} pt の` : ''}応援を送りました${pub ? '（公開）' : ''}`);
+        const pb = document.getElementById('cpub'); if (pb) drawPublic(pb);
       } catch (x) { err.textContent = A.jaError(x); }
     };
     document.getElementById('chFree').onclick = () => go(0);
-    send.onclick = () => go(amount);
+    if (send) send.onclick = () => go(amount);
   }
 
   // ---------- 届いた応援・ptの残高 ----------
@@ -124,19 +164,26 @@
       const inbox = A.X.inbox || [];
       const mine = inbox.filter((c) => c.to_kind === 'me');
       const team = inbox.filter((c) => c.to_kind === 'team');
-      const item = (c) => `<div class="lz-row lz-cheer-item ${c.seen ? '' : 'lz-new-row'}"><div><span class="lz-trumpet">${A.trumpet(18)}</span> ${esc(c.from_name ? `${c.from_name} さん` : '名前を出さない会員さん')}から${c.pt ? ` <b>${fmt(c.pt)} pt</b>` : '応援'}<div class="small muted">${esc(dt(c.created_at))}${c.pt ? '' : '・無料の応援'}</div></div>${c.seen ? '' : '<span class="lz-tag lz-new">新着</span>'}</div>`;
+      const canHide = (c) => c.is_public && (c.to_kind === 'me' || M().is_team_leader);
+      const item = (c) => `<div class="lz-cheer-item ${c.seen ? '' : 'lz-new-row'}"><div class="lz-row"><div><span class="lz-trumpet">${A.trumpet(18)}</span> ${esc(c.from_name ? `${c.from_name} さん` : '名前を出さない会員さん')}から${c.pt ? ` <b>${fmt(c.pt)} pt</b>` : '応援'}</div>${c.seen ? '' : '<span class="lz-tag lz-new">新着</span>'}</div>
+        ${c.message ? `<div class="lz-msg">${esc(c.message)}</div>` : ''}
+        <div class="lz-row small muted"><span>${esc(dt(c.created_at))}${c.pt || !ptOn() ? '' : '・無料の応援'}・${c.is_public ? '公開' : '非公開'}</span>${canHide(c) ? `<button type="button" class="sm ghost" data-hide="${esc(c.id)}">公開をやめる</button>` : ''}</div></div>`;
       return {
-        html: `<h1>届いた応援・pt</h1>
-        <div class="card"><div class="small muted">応援pt（自分）</div><div class="lz-big">${fmt(pt.balance)} pt</div>
+        html: `<h1>届いた応援${ptOn() ? '・pt' : ''}</h1>
+        ${ptOn() ? `<div class="card"><div class="small muted">応援pt（自分）</div><div class="lz-big">${fmt(pt.balance)} pt</div>
           ${pt.frozen ? '<div class="st-no small">このアカウントのptは利用を止めています。LUMOSの管理者に連絡してください。</div>' : ''}
           ${(pt.lots || []).length ? `<table class="lz-t small"><tr><th>pt</th><th>期限</th><th>種類</th></tr>${pt.lots.map((l) => `<tr><td>${fmt(l.remaining)}</td><td>${day(l.expires_at)}</td><td>${l.source === 'purchase' ? '購入' : '応援で受け取り'}</td></tr>`).join('')}</table>` : ''}
-          <div class="small muted">系列店で、飲食の代金に使えます。お店で会員証を見せて「ptを使う」と伝えてください。現金には替えられません。</div></div>
-        ${pt.team ? `<div class="card"><div class="small muted">チームの応援pt（代表が管理）</div><div class="lz-big">${fmt(pt.team.balance)} pt</div>${pt.team.next_expiry ? `<div class="small muted">いちばん早い期限 ${day(pt.team.next_expiry)}</div>` : ''}</div>` : ''}
+          <div class="small muted">系列店で、飲食の代金に使えます。お店で会員証を見せて「ptを使う」と伝えてください。現金には替えられません。</div></div>` : ''}
+        ${ptOn() && pt.team ? `<div class="card"><div class="small muted">チームの応援pt（代表が管理）</div><div class="lz-big">${fmt(pt.team.balance)} pt</div>${pt.team.next_expiry ? `<div class="small muted">いちばん早い期限 ${day(pt.team.next_expiry)}</div>` : ''}</div>` : ''}
         <section class="lz-sec"><h2>自分に届いた応援（${mine.length}件）</h2><div class="card">${mine.map(item).join('') || '<div class="muted small">まだありません</div>'}</div></section>
         ${M().team_id ? `<section class="lz-sec"><h2>チームに届いた応援（${team.length}件）</h2><div class="card">${team.map(item).join('') || '<div class="muted small">まだありません</div>'}</div></section>` : ''}
-        ${A.fsec('ptの動き', `${(pt.events || []).length}件`, `<table class="lz-t small"><tr><th>日時</th><th>内容</th><th>pt</th></tr>${(pt.events || []).map((e) => `<tr><td>${esc(dt(e.created_at))}</td><td>${esc(EV[e.kind] || e.kind)}${e.store_name ? `<div class="muted">${esc(e.store_name)}</div>` : ''}</td><td>${e.kind === 'cheer_out' || e.kind === 'use' ? '−' : '＋'}${fmt(e.amount)}</td></tr>`).join('')}</table>`)}
-        <div class="actions"><a class="btn primary" href="#/cheer">${A.trumpet(18)} 応援する</a><a class="btn" href="#/pt-terms">応援ptの決まり</a></div>`,
-        after: async () => { if (unseen()) { try { chk(await A.sb.rpc('cheers_mark_seen')); (A.X.inbox || []).forEach((c) => { if (c.to_kind === 'me' || M().is_team_leader) c.seen = true; }); } catch (e) { /* noop */ } } },
+        ${!ptOn() ? '' : A.fsec('ptの動き', `${(pt.events || []).length}件`, `<table class="lz-t small"><tr><th>日時</th><th>内容</th><th>pt</th></tr>${(pt.events || []).map((e) => `<tr><td>${esc(dt(e.created_at))}</td><td>${esc(EV[e.kind] || e.kind)}${e.store_name ? `<div class="muted">${esc(e.store_name)}</div>` : ''}</td><td>${e.kind === 'cheer_out' || e.kind === 'use' ? '−' : '＋'}${fmt(e.amount)}</td></tr>`).join('')}</table>`)}
+        <div class="actions"><a class="btn primary" href="#/cheer">${A.trumpet(18)} 応援する</a>${ptOn() ? '<a class="btn" href="#/pt-terms">応援ptの決まり</a>' : ''}</div>`,
+        after: async (root) => {
+          root.querySelectorAll('[data-hide]').forEach((b) => (b.onclick = async () => {
+            if (!A.confirm('この応援の公開をやめます。よろしいですか？')) return;
+            try { chk(await A.sb.rpc('cheer_hide', { p_id: b.dataset.hide })); const c = (A.X.inbox || []).find((x) => x.id === b.dataset.hide); if (c) c.is_public = false; A.toast('公開をやめました'); A.render(); } catch (x) { A.toast(A.jaError(x), true); }
+          })); if (unseen()) { try { chk(await A.sb.rpc('cheers_mark_seen')); (A.X.inbox || []).forEach((c) => { if (c.to_kind === 'me' || M().is_team_leader) c.seen = true; }); } catch (e) { /* noop */ } } },
       };
     },
   };
@@ -159,7 +206,7 @@
 
   // ---------- お店：会員番号でptを確認・販売・利用 ----------
   A.drawStorePt = async (box, no, store) => {
-    if (!box) return;
+    if (!box) return;  // ptを使わない設定のときは pt_lookup がエラーになり、何も出さない
     let p;
     try { p = chk(await A.sb.rpc('pt_lookup', { p_member_no: Number(no) })); } catch (e) { box.innerHTML = ''; return; }
     box.innerHTML = `<h2>応援pt</h2><div class="card">
@@ -192,7 +239,7 @@
 
   // ---------- 管理：ptの動き ----------
   A.drawPtAdmin = async (box) => {
-    if (!box) return;
+    if (!box || !ptOn()) return;
     let rows = [];
     try { rows = chk(await A.sb.rpc('pt_admin_events', { p_limit: 200 })) || []; } catch (e) { box.innerHTML = ''; return; }
     const sold = rows.filter((r) => r.kind === 'purchase').reduce((s, r) => s + r.amount, 0);

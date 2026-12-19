@@ -324,6 +324,8 @@
       document.getElementById('out').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin('top'); };
       return;
     }
+    // 利用規約（いまの版）に同意していないとき
+    if (A.needTerms(m)) return A.renderTermsAgree((h) => shell(h, { small: true }));
     // パスワード（4桁）がまだない・忘れて再設定するとき
     if (getReset() || !(await hasPin())) return A.renderPinSetup();
     // 行き先
@@ -360,12 +362,15 @@
             <p class="small muted">チームの選手名簿に同じ名前の選手がいるときは、その選手と自動で紐付けます。違う選手と紐付いたときは、マイページで選び直せます。</p>
             <div class="lz-step"><span>5</span>ログインのパスワード</div>
             ${pinFields()}
+            <div class="lz-step"><span>6</span>利用規約</div>
+            ${A.termsBlock()}
             <button class="primary block" style="margin-top:14px">登録する</button>
           </form>
           <p id="rerr" class="small st-no"></p>
           <button class="ghost sm" id="rout" style="margin-top:8px">別のメールアドレスで入り直す</button>
         </div>`, { small: true, lead: false });
     const f = document.getElementById('rf');
+    A.bindTerms(root);
     // チーム名の検索：ひらがな・カタカナ、全角・半角、空白の違いを区別せずに探す
     const norm = (x) => A.kanaNorm(String(x || '').normalize('NFKC').toLowerCase());
     const tq = document.getElementById('tq'), tid = document.getElementById('tid'), tl = document.getElementById('tlist');
@@ -386,8 +391,10 @@
       if (nm.err) { document.getElementById('rerr').textContent = nm.err; return; }
       const pe = pinErr(v.pin, v.pin2);
       if (pe) { document.getElementById('rerr').textContent = pe; return; }
+      if (!A.termsChecked(root)) { document.getElementById('rerr').textContent = '利用規約を開いて内容を確認し、「同意する」にチェックしてください'; return; }
       try {
         chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, team_id: v.team_id, name: nm.name, kana: nm.kana, position_type: v.position_type }));
+        await A.agreeTerms();
         chk(await A.sb.rpc('set_my_pin', { p_pin: v.pin })); A.L.hasPin = true; setReset(false);
         A.toast('会員登録が終わりました');
         setIntent('member');
@@ -417,6 +424,8 @@
           ${nameFields('', '')}
           <div class="lz-step"><span>4</span>ログインのパスワード</div>
           ${pinFields()}
+          <div class="lz-step"><span>5</span>利用規約</div>
+          ${A.termsBlock()}
           <p class="small muted">登録すると「承認待ち」になります。LUMOSの管理者が承認すると、クーポンの確認ができるようになります。</p>
           <button class="primary block" style="margin-top:10px">登録する</button>
         </form>
@@ -424,6 +433,7 @@
         <button class="ghost sm" id="sout" style="margin-top:8px">別のメールアドレスで入り直す</button>
       </div>`, { store: true, small: true, lead: false });
     const f = document.getElementById('sf');
+    A.bindTerms(root);
     f.onsubmit = async (e) => {
       e.preventDefault();
       const v = A.form(f);
@@ -432,8 +442,10 @@
       if (nm.err) { document.getElementById('serr').textContent = nm.err; return; }
       const pe = pinErr(v.pin, v.pin2);
       if (pe) { document.getElementById('serr').textContent = pe; return; }
+      if (!A.termsChecked(root)) { document.getElementById('serr').textContent = '利用規約を開いて内容を確認し、「同意する」にチェックしてください'; return; }
       try {
         chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, name: nm.name, kana: nm.kana, position_type: 'staff', requested_store_id: v.store }));
+        await A.agreeTerms();
         chk(await A.sb.rpc('set_my_pin', { p_pin: v.pin })); A.L.hasPin = true; setReset(false);
         setIntent('store');
         await A.afterAuth();
@@ -548,6 +560,9 @@
           <div>接続確認：<b id="dvConn">確認中…</b></div>
         </div>
         ${isDev() ? '<section class="lz-sec" id="devReq"><h2>差出人メールアドレスの変更依頼</h2><div class="muted small">読み込み中…</div></section>' : ''}
+        ${isDev() ? `<section class="lz-sec"><h2>応援pt</h2><div class="card"><div class="small">いまの設定：<b id="dvPt">確認中…</b></div>
+          <p class="small muted">応援ptは、法律・規約・発行する会社の確認がすべて終わってから使います。使わない設定のあいだは、応援（ひとこと・公開/非公開）だけが使え、ptの販売・送る・使うはサーバー側で止まります。</p>
+          <div class="actions"><button class="sm" id="dvPtBtn" disabled>切り替える</button></div></div></section>` : ''}
         ${isAdmin() ? '<a class="card link" href="#/admin"><div class="title">LUMOS 管理</div><div class="small muted">チーム・会員・店舗スタッフの承認・クーポンの出し方</div></a>' : ''}
         <a class="card link" href="#/store"><div class="title">店舗の画面</div><div class="small muted">会員番号でクーポンを確認・使用済みにする</div></a>
         <a class="card link" href="#/home"><div class="title">会員の画面</div></a>
@@ -556,6 +571,18 @@
         <button class="block" data-act="logout">ログアウト</button>`,
         after: (root) => {
           if (isDev()) drawDevRequests(root.querySelector('#devReq'));
+          if (isDev()) {
+            const lab = root.querySelector('#dvPt'), btn = root.querySelector('#dvPtBtn');
+            appSetting(['pt_enabled']).then((st) => {
+              const on = st.pt_enabled === 'true';
+              lab.textContent = on ? '使う' : '使わない';
+              btn.disabled = false; btn.textContent = on ? '使わない設定にする' : '使う設定にする';
+              btn.onclick = async () => {
+                if (!A.confirm(on ? '応援ptを使わない設定にします。販売・送る・使うができなくなります（ptの残高は消えません）。よろしいですか？' : '応援ptを使う設定にします。法律・規約・発行する会社の確認がすべて終わっていますか？')) return;
+                try { chk(await A.sb.from('app_settings').upsert({ key: 'pt_enabled', value: on ? 'false' : 'true', updated_by: M().user_id }, { onConflict: 'key' })); await A.loadCheer(); A.toast('切り替えました'); A.render(); } catch (e) { A.toast(e.message, true); }
+              };
+            }).catch((e) => { lab.textContent = `エラー：${e.message}`; });
+          }
           A.sb.from('stores').select('id', { count: 'exact', head: true }).then((r) => { const el = root.querySelector('#dvConn'); if (el) el.textContent = r.error ? `エラー：${r.error.message}` : 'OK'; });
           const cb = root.querySelector('#dvOv');
           const mark = () => { const n = A.markOverflow(); root.querySelector('#dvOvN').textContent = cb.checked ? `この画面ではみ出し ${n} か所` : ''; };
@@ -848,8 +875,10 @@
         ${pv}
         <section class="lz-sec"><h2>${ic('more')}そのほか</h2>
           ${t ? `<a class="card link" href="#/team"><div class="title">チームの選手（名簿・背番号）</div></a>` : ''}
-          <a class="card link" href="#/cheers"><div class="title">届いた応援・応援pt</div><div class="small muted">ptの残高と期限、ptの動き</div></a>
+          <a class="card link" href="#/cheers"><div class="title">届いた応援${A.ptOn && A.ptOn() ? '・応援pt' : ''}</div><div class="small muted">${A.ptOn && A.ptOn() ? 'ptの残高と期限、ptの動き' : '自分とチームに届いた応援、公開/非公開'}</div></a>
           <a class="card link" href="#/shared"><div class="title">他チームの記録</div></a>
+          <a class="card link lz-linkrow" href="#/install"><span class="lz-ic-home">${A.homeIcon ? A.homeIcon(22) : ''}</span><span><span class="title">ホーム画面に追加</span><span class="small muted">スマホのホーム画面に、アプリのアイコンを置く</span></span></a>
+          <a class="card link" href="#/terms"><div class="title">利用規約</div></a>
           ${isStaff() ? `<a class="card link" href="#/store"><div class="title">店舗：クーポンの確認</div><div class="small muted">会員番号でクーポンを確認し、使用済みにする</div></a>` : ''}
           ${isAdmin() ? `<a class="card link" href="#/admin"><div class="title">LUMOS 管理</div><div class="small muted">チーム・会員・クーポンの出し方・店舗</div></a>` : ''}
           ${isDev() ? `<a class="card link" href="#/dev"><div class="title">開発者メニュー（Halo）</div><div class="small muted">差出人メールアドレスの変更依頼・接続確認</div></a>` : ''}
@@ -1030,14 +1059,14 @@
         <label>店舗スタッフ<select name="staff_store_id">${A.opt('', '（スタッフではない）', m.staff_store_id || '')}${A.L.stores.map((s) => A.opt(s.id, s.name, m.staff_store_id || '')).join('')}</select></label>
         <label>状態<select name="status">${[['active', '利用中'], ['pending', '承認待ち'], ['stopped', '停止']].map(([v, l]) => A.opt(v, l, m.status)).join('')}</select></label>
         <label class="lz-check"><input type="checkbox" name="is_admin" ${m.is_admin ? 'checked' : ''} ${m.user_id === M().user_id ? 'disabled' : ''}>LUMOSの管理者</label>
-        <label class="lz-check"><input type="checkbox" name="pt_frozen" ${m.pt_frozen ? 'checked' : ''}><span><b>応援ptの利用を止める</b><span class="small muted">転売などが分かったときに。販売・送る・使うができなくなります（無料の応援はできます）</span></span></label>`,
+        ${A.ptOn && A.ptOn() ? `<label class="lz-check"><input type="checkbox" name="pt_frozen" ${m.pt_frozen ? 'checked' : ''}><span><b>応援ptの利用を止める</b><span class="small muted">転売などが分かったときに。販売・送る・使うができなくなります（無料の応援はできます）</span></span></label>` : ''}`,
       async (v) => {
         const nm = readName(v);
         if (nm.err) throw new Error(nm.err);
         const row = { name: nm.name, kana: nm.kana, team_id: v.team_id || null, position_type: v.position_type, is_team_leader: v.is_team_leader === '1', staff_store_id: v.staff_store_id || null, status: v.status };
         if (m.user_id !== M().user_id) row.is_admin = v.is_admin === '1';
         chk(await A.sb.from('members').update(row).eq('user_id', id));
-        if ((v.pt_frozen === '1') !== !!m.pt_frozen) chk(await A.sb.rpc('pt_set_frozen', { p_member: id, p_frozen: v.pt_frozen === '1' }));
+        if (A.ptOn && A.ptOn() && (v.pt_frozen === '1') !== !!m.pt_frozen) chk(await A.sb.rpc('pt_set_frozen', { p_member: id, p_frozen: v.pt_frozen === '1' }));
         await done('保存しました');
       });
     }
@@ -1084,6 +1113,8 @@
     if (A.me && m) {
       // 承認待ち・停止中は、案内の画面へ
       if (m.status !== 'active') { A.afterAuth(); return; }
+      // 利用規約（いまの版）にまだ同意していないときは、確認の画面へ
+      if (A.needTerms && A.needTerms(m)) { A.afterAuth(); return; }
       // 店舗スタッフは、店舗の画面と開発者メニューだけ
       if (m.position_type === 'staff' && !m.is_admin && !['store', 'dev'].includes(A.route().name)) { location.replace('#/store'); return; }
     }
