@@ -40,20 +40,27 @@ create table if not exists members (
   member_no int not null default nextval('member_no_seq') unique,
   name text not null,
   team_id uuid references teams(id),
-  -- player=選手（現役）/ ob=選手（OB）/ supporter=応援者
-  position_type text not null check (position_type in ('player', 'ob', 'supporter')),
+  -- player=選手（現役）/ ob=選手（OB）/ supporter=応援者 / staff=店舗スタッフ（チームなし）
+  position_type text not null,
   -- チームの記録係・代表（スコアの確定やクーポンの発行ができる）
   is_team_leader boolean not null default false,
   -- LUMOS の管理者
   is_admin boolean not null default false,
   -- 店舗スタッフ（クーポンを使用済みにできる）
   staff_store_id uuid references stores(id),
+  -- 店舗スタッフとして登録を申し込んだ店（管理者が承認すると staff_store_id に入る）
+  requested_store_id uuid references stores(id),
   -- active=利用中 / pending=承認待ち / stopped=停止
   status text not null default 'active' check (status in ('active', 'pending', 'stopped')),
   birthday date,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- すでに作ったデータベースにも、後から足した列・条件を反映する
+alter table members add column if not exists requested_store_id uuid references stores(id);
+alter table members drop constraint if exists members_position_type_check;
+alter table members add constraint members_position_type_check check (position_type in ('player', 'ob', 'supporter', 'staff'));
 
 -- ============================================================
 -- 4. チームの記録（BASELINE から引き継ぐデータ）
@@ -248,6 +255,7 @@ begin
     new.status := old.status;
     new.team_id := old.team_id;
     new.position_type := old.position_type;
+    new.requested_store_id := old.requested_store_id;
     new.member_no := old.member_no;
     new.email := old.email;
   end if;
@@ -264,7 +272,14 @@ begin
     new.is_admin := false;
     new.is_team_leader := false;
     new.staff_store_id := null;
-    new.status := 'active';
+    if new.position_type = 'staff' then
+      -- 店舗スタッフは、管理者が承認するまで使えない
+      new.status := 'pending';
+      new.team_id := null;
+    else
+      new.status := 'active';
+      new.requested_store_id := null;
+    end if;
   end if;
   return new;
 end $$;

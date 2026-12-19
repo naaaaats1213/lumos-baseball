@@ -7,6 +7,7 @@
   const ic = (k) => A.icon(k);
 
   const POS_LABEL = { player: '選手（現役）', ob: '選手（OB）', supporter: '応援者' };
+  const POS_ALL = { ...POS_LABEL, staff: '店舗スタッフ' };
   const SLOT_LABEL = { am: '午前', pm: '午後', all: '終日' };
   const slotText = (s) => SLOT_LABEL[s] || s || '';
   const GS_LABEL = { reserved: '予約済み', free: '空きあり（譲れる）', wanted: '使いたい' };
@@ -56,67 +57,154 @@
   const couponState = (c) => (c.voided_at ? 'void' : c.used_at ? 'used' : c.expires_at && Date.parse(c.expires_at) < Date.now() ? 'expired' : 'ok');
   const usable = () => A.X.coupons.filter((c) => couponState(c) === 'ok');
 
-  // ---------- ログイン（メールに届くコード） ----------
-  A.renderLogin = async () => {
+  // ---------- ログイン前の画面（トップ・ログイン・新規会員登録・店舗・開発者） ----------
+  // メールのリンクから戻ってきても続きができるよう、何をしようとしていたか（intent）を端末に残す
+  // member=会員ログイン / register=新規会員登録 / store=店舗ログイン / store_register=店舗の新規登録 / dev=開発者
+  const INTENT = 'lz_intent';
+  const getIntent = () => { try { return localStorage.getItem(INTENT) || 'member'; } catch (e) { return 'member'; } };
+  const setIntent = (v) => { try { localStorage.setItem(INTENT, v); } catch (e) { /* noop */ } };
+  const ICON_STORE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l1.5-5h15L21 9"/><path d="M3 9h18v1.5a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0z"/><path d="M5 13v7h14v-7"/><path d="M10 20v-4h4v4"/></svg>';
+  const MODES = {
+    member: { title: 'ログイン', lead: '登録したメールアドレスを入力してください。', btn: 'ログイン用のメールを送る', create: false },
+    register: { title: '新規会員登録', lead: '会員登録に使うメールアドレスを入力してください。', btn: '登録用のメールを送る', create: true },
+    store: { title: '店舗スタッフのログイン', lead: '店舗スタッフとして登録したメールアドレスを入力してください。', btn: 'ログイン用のメールを送る', create: false },
+    store_register: { title: '店舗スタッフの新規登録', lead: '登録に使うメールアドレスを入力してください。LUMOSの管理者が承認すると使えるようになります。', btn: '登録用のメールを送る', create: true },
+    dev: { title: '開発者', lead: '管理者のメールアドレスを入力してください。', btn: 'ログイン用のメールを送る', create: false },
+  };
+  const shell = (inner, opts = {}) => `<div class="lz-login${opts.store ? ' store' : ''}">
+      <div class="lz-login-mark">${A.lumosMark(opts.small ? 64 : 96)}</div>
+      ${opts.lead === false ? '' : `<p class="lz-login-lead">${opts.store ? '店舗スタッフ用' : '大分県の社会人野球チームの会員アプリ'}</p>`}
+      ${inner}</div>
+      ${opts.top ? `<button type="button" class="lz-storebtn" id="toStore" aria-label="店舗スタッフ用の画面">${ICON_STORE}<span>店舗</span></button>
+      <button type="button" class="lz-devbtn" id="toDev" aria-label="開発者"></button>` : ''}`;
+
+  A.renderLogin = async (mode) => {
     document.getElementById('tabbar').hidden = true;
+    document.getElementById('banner').hidden = true;
     const root = document.getElementById('app');
-    const { data } = A.sb ? await A.sb.auth.getSession() : { data: null };
-    if (data && data.session) return A.renderRegister();
-    root.innerHTML = `
-      <div class="lz-login">
-        <div class="lz-login-mark">${A.lumosMark(96)}</div>
-        <p class="lz-login-lead">大分県の社会人野球チームの会員アプリ</p>
-        <div class="card">
-          <form id="lf1">
-            <label>メールアドレス<input type="email" name="email" autocomplete="email" required placeholder="例：name@example.com"></label>
-            <button class="primary block" style="margin-top:10px">ログイン用のメールを送る</button>
-          </form>
-          <form id="lf2" hidden>
-            <p class="small"><b id="sentTo"></b> にメールを送りました。メールの<b>リンクを押す</b>か、メールに書かれた<b>数字（コード）</b>を下に入力してください。</p>
-            <p class="small muted">リンクは、このアプリを開いているのと同じブラウザで開いてください。</p>
-            <label>コード（メールに数字が書かれているとき）<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="10" placeholder="数字"></label>
-            <button class="primary block" style="margin-top:10px">ログイン</button>
-            <button type="button" class="ghost block" id="lback" style="margin-top:6px">メールアドレスを入れ直す</button>
-          </form>
-          <p id="lerr" class="small st-no"></p>
-          <p class="small muted">はじめての方も、同じ手順で会員登録に進みます。パスワードはありません。</p>
-        </div>
-      </div>`;
-    if (!A.sb) { document.getElementById('lerr').textContent = '接続の設定（js/config.js）がまだありません'; return; }
+    if (!A.sb) { root.innerHTML = shell('<div class="card st-no">接続の設定（js/config.js）がまだありません</div>'); return; }
+    const { data } = await A.sb.auth.getSession();
+    if (data && data.session && !mode) return A.afterAuth();
+    if (!mode || mode === 'top') {
+      root.innerHTML = shell(`<div class="card lz-choice">
+          <button class="primary block" id="goLogin">ログイン</button>
+          <button class="block" id="goReg">新規会員登録</button>
+          <p class="small muted">パスワードはありません。メールに届くリンク（またはコード）で入ります。</p>
+        </div>`, { top: true });
+      document.getElementById('goLogin').onclick = () => A.renderLogin('member');
+      document.getElementById('goReg').onclick = () => A.renderLogin('register');
+      document.getElementById('toStore').onclick = () => A.renderLogin('store_top');
+      document.getElementById('toDev').onclick = () => A.renderLogin('dev');
+      return;
+    }
+    if (mode === 'store_top') {
+      root.innerHTML = shell(`<div class="card lz-choice">
+          <button class="primary block" id="goSLogin">ログイン</button>
+          <button class="block" id="goSReg">新規登録</button>
+          <p class="small muted">お客さまのクーポンを確認し、「使用済み」にするための画面です。新規登録したあと、LUMOSの管理者が承認すると使えるようになります。</p>
+          <button class="ghost block" id="back">会員の画面に戻る</button>
+        </div>`, { store: true, small: true });
+      document.getElementById('goSLogin').onclick = () => A.renderLogin('store');
+      document.getElementById('goSReg').onclick = () => A.renderLogin('store_register');
+      document.getElementById('back').onclick = () => A.renderLogin('top');
+      return;
+    }
+    const M0 = MODES[mode] || MODES.member;
+    const isStore = mode === 'store' || mode === 'store_register';
+    root.innerHTML = shell(`<div class="card">
+        <h1>${esc(M0.title)}</h1>
+        <form id="lf1">
+          <p class="small">${esc(M0.lead)}</p>
+          <label>メールアドレス<input type="email" name="email" autocomplete="email" required placeholder="例：name@example.com"></label>
+          <button class="primary block" style="margin-top:10px">${esc(M0.btn)}</button>
+        </form>
+        <form id="lf2" hidden>
+          <p class="small"><b id="sentTo"></b> にメールを送りました。メールの<b>リンクを押す</b>か、メールに書かれた<b>数字（コード）</b>を下に入力してください。</p>
+          <p class="small muted">リンクは、このアプリを開いているのと同じブラウザで開いてください。</p>
+          <label>コード（メールに数字が書かれているとき）<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="10" placeholder="数字"></label>
+          <button class="primary block" style="margin-top:10px">${M0.create ? '次へ' : 'ログイン'}</button>
+          <button type="button" class="ghost block" id="lback" style="margin-top:6px">メールアドレスを入れ直す</button>
+        </form>
+        <p id="lerr" class="small st-no"></p>
+        <button class="ghost block" id="back">戻る</button>
+      </div>`, { store: isStore, small: true, lead: false });
     const f1 = document.getElementById('lf1'), f2 = document.getElementById('lf2'), err = document.getElementById('lerr');
     let email = '';
     f1.onsubmit = async (e) => {
       e.preventDefault(); err.textContent = '';
       email = f1.email.value.trim();
       const b = f1.querySelector('button'); b.disabled = true;
+      setIntent(mode);
       try {
-        chk(await A.sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname } }));
+        // ログインのときは、登録のないアドレスで新しくアカウントを作らない
+        chk(await A.sb.auth.signInWithOtp({ email, options: { shouldCreateUser: M0.create, emailRedirectTo: location.origin + location.pathname } }));
         f1.hidden = true; f2.hidden = false; document.getElementById('sentTo').textContent = email; f2.code.focus();
-      } catch (x) { err.textContent = x.message; } finally { b.disabled = false; }
+      } catch (x) {
+        err.textContent = /signups? not allowed|not found|Signups not allowed/i.test(x.message) ? 'このメールアドレスは登録されていません。新規登録から進んでください。' : x.message;
+      } finally { b.disabled = false; }
     };
     f2.onsubmit = async (e) => {
       e.preventDefault(); err.textContent = '';
-      try {
-        chk(await A.sb.auth.verifyOtp({ email, token: f2.code.value.trim(), type: 'email' }));
-      } catch (x) { err.textContent = /expired|invalid|token/i.test(x.message) ? 'コードが違うか、有効期限が切れています' : x.message; return; }
-      try { await A.boot(); } catch (x) { err.textContent = x.message; }
+      try { chk(await A.sb.auth.verifyOtp({ email, token: f2.code.value.trim(), type: 'email' })); }
+      catch (x) { err.textContent = /expired|invalid|token/i.test(x.message) ? 'コードが違うか、有効期限が切れています' : x.message; return; }
+      try { await A.afterAuth(); } catch (x) { err.textContent = x.message; }
     };
     document.getElementById('lback').onclick = () => { f2.hidden = true; f1.hidden = false; };
+    document.getElementById('back').onclick = () => A.renderLogin(isStore ? 'store_top' : 'top');
   };
 
-  // ---------- 会員登録（メール → チーム → 名前 → 立場） ----------
+  // メールで本人確認ができたあと：何をしようとしていたかで行き先を分ける
+  A.afterAuth = async () => {
+    const root = document.getElementById('app');
+    document.getElementById('tabbar').hidden = true;
+    await A.loadMember();
+    const intent = getIntent();
+    const m = A.L.member;
+    if (!m) {
+      if (intent === 'register') return A.renderRegister();
+      if (intent === 'store_register') return A.renderStoreRegister();
+      root.innerHTML = shell(`<div class="card"><h1>登録がありません</h1>
+        <p class="small">${esc((A.L.user || {}).email || '')} は、まだ登録されていません。</p>
+        <button class="primary block" id="r1">会員として新規登録する</button>
+        <button class="block" id="r2" style="margin-top:6px">店舗スタッフとして新規登録する</button>
+        <button class="ghost block" id="out" style="margin-top:6px">別のメールアドレスで入り直す</button></div>`, { small: true });
+      document.getElementById('r1').onclick = () => { setIntent('register'); A.renderRegister(); };
+      document.getElementById('r2').onclick = () => { setIntent('store_register'); A.renderStoreRegister(); };
+      document.getElementById('out').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin('top'); };
+      return;
+    }
+    if (m.position_type === 'staff' && m.status === 'pending') {
+      root.innerHTML = shell(`<div class="card"><h1>承認待ち</h1>
+        <p class="small">${esc(m.name)} さんの店舗スタッフ登録（${esc(storeName(m.requested_store_id))}）は、LUMOSの管理者の承認を待っています。承認されると、この画面からクーポンの確認ができるようになります。</p>
+        <button class="primary block" id="re">承認されたか確認する</button>
+        <button class="ghost block" id="out" style="margin-top:6px">ログアウト</button></div>`, { store: true, small: true });
+      document.getElementById('re').onclick = () => A.afterAuth();
+      document.getElementById('out').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin('top'); };
+      return;
+    }
+    if (m.status === 'stopped') {
+      root.innerHTML = shell(`<div class="card"><h1>利用停止中</h1><p class="small">このアカウントは利用を停止しています。LUMOSの管理者に連絡してください。</p><button class="ghost block" id="out">ログアウト</button></div>`, { small: true });
+      document.getElementById('out').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin('top'); };
+      return;
+    }
+    // 行き先
+    if (intent === 'dev') location.hash = '#/dev';
+    else if (m.position_type === 'staff' || intent === 'store') { if (m.staff_store_id || m.is_admin) location.hash = '#/store'; }
+    setIntent('member');
+    await A.boot();
+  };
+
+  // ---------- 新規会員登録（チーム → 名前 → 立場） ----------
   A.renderRegister = async () => {
     document.getElementById('tabbar').hidden = true;
     const root = document.getElementById('app');
-    try { await A.loadMember(); } catch (e) { root.innerHTML = `<div class="card alert">${esc(e.message)}</div>`; return; }
-    if (A.L.member) return A.boot();
+    await A.loadMember();
+    if (A.L.member) return A.afterAuth();
     const user = A.L.user;
+    if (!user) return A.renderLogin('register');
     const teams = A.L.teams.filter((t) => t.active);
-    root.innerHTML = `
-      <div class="lz-login">
-        <div class="lz-login-mark">${A.lumosMark(64)}</div>
-        <div class="card">
-          <h1>会員登録</h1>
+    root.innerHTML = shell(`<div class="card">
+          <h1>新規会員登録</h1>
           <form id="rf">
             <div class="lz-step"><span>1</span>メールアドレス</div>
             <div class="lz-val">${esc(user.email || '')}</div>
@@ -131,9 +219,8 @@
             <button class="primary block" style="margin-top:14px">登録する</button>
           </form>
           <p id="rerr" class="small st-no"></p>
-          <button class="ghost sm" id="rout" style="margin-top:8px">別のメールアドレスでログインし直す</button>
-        </div>
-      </div>`;
+          <button class="ghost sm" id="rout" style="margin-top:8px">別のメールアドレスで入り直す</button>
+        </div>`, { small: true, lead: false });
     const f = document.getElementById('rf');
     f.onsubmit = async (e) => {
       e.preventDefault();
@@ -143,12 +230,95 @@
       try {
         chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, team_id: v.team_id, name: v.name, position_type: v.position_type }));
         A.toast('会員登録が終わりました');
-        await A.boot();
+        setIntent('member');
+        await A.afterAuth();
       } catch (x) { document.getElementById('rerr').textContent = x.message; }
     };
-    document.getElementById('rout').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin(); };
+    document.getElementById('rout').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin('top'); };
   };
   A.renderWhoAmI = () => A.renderRegister();
+
+  // ---------- 店舗スタッフの新規登録（店 → 名前。管理者の承認待ちになる） ----------
+  A.renderStoreRegister = async () => {
+    const root = document.getElementById('app');
+    await A.loadMember();
+    if (A.L.member) return A.afterAuth();
+    const user = A.L.user;
+    if (!user) return A.renderLogin('store_register');
+    const stores = A.L.stores.filter((x) => x.active);
+    root.innerHTML = shell(`<div class="card">
+        <h1>店舗スタッフの新規登録</h1>
+        <form id="sf">
+          <div class="lz-step"><span>1</span>メールアドレス</div>
+          <div class="lz-val">${esc(user.email || '')}</div>
+          <div class="lz-step"><span>2</span>お店</div>
+          <select name="store" required>${A.opt('', '選んでください', '')}${stores.map((x) => A.opt(x.id, x.name, '')).join('')}</select>
+          <div class="lz-step"><span>3</span>名前</div>
+          <input name="name" required maxlength="40" placeholder="例：山田 花子" autocomplete="name">
+          <p class="small muted">登録すると「承認待ち」になります。LUMOSの管理者が承認すると、クーポンの確認ができるようになります。</p>
+          <button class="primary block" style="margin-top:10px">登録する</button>
+        </form>
+        <p id="serr" class="small st-no"></p>
+        <button class="ghost sm" id="sout" style="margin-top:8px">別のメールアドレスで入り直す</button>
+      </div>`, { store: true, small: true, lead: false });
+    const f = document.getElementById('sf');
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const v = A.form(f);
+      if (!v.store) { document.getElementById('serr').textContent = 'お店を選んでください'; return; }
+      if (!v.name) { document.getElementById('serr').textContent = '名前を入力してください'; return; }
+      try {
+        chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, name: v.name, position_type: 'staff', requested_store_id: v.store }));
+        setIntent('store');
+        await A.afterAuth();
+      } catch (x) { document.getElementById('serr').textContent = x.message; }
+    };
+    document.getElementById('sout').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin('top'); };
+  };
+
+  // ---------- 開発者メニュー（管理者のみ） ----------
+  A.views.dev = {
+    tab: 'mypage',
+    render() {
+      if (!isAdmin()) return '<div class="card">開発者メニューは、LUMOSの管理者のみ使えます。</div>';
+      const on = document.body.classList.contains('lz-check-overflow');
+      return {
+        html: `<h1>開発者メニュー</h1>
+        <div class="card small">
+          <div>アカウント：${esc(M().email || '')}（No.${esc(M().member_no || '')}）</div>
+          <div>接続先：${esc((window.LUMOS_CONFIG || {}).url || '')}</div>
+          <div>接続確認：<b id="dvConn">確認中…</b></div>
+        </div>
+        <a class="card link" href="#/admin"><div class="title">LUMOS 管理</div><div class="small muted">チーム・会員・店舗スタッフの承認・クーポンの出し方</div></a>
+        <a class="card link" href="#/store"><div class="title">店舗の画面</div><div class="small muted">会員番号でクーポンを確認・使用済みにする</div></a>
+        <a class="card link" href="#/home"><div class="title">会員の画面</div></a>
+        <div class="card"><label class="lz-check"><input type="checkbox" id="dvOv" ${on ? 'checked' : ''}><span><b>文字のはみ出しチェック</b><span class="small muted">枠からはみ出している文字・ボタンを赤い線で囲みます（この端末だけ）</span></span></label>
+          <div id="dvOvN" class="small"></div></div>
+        <button class="block" data-act="logout">ログアウト</button>`,
+        after: (root) => {
+          A.sb.from('stores').select('id', { count: 'exact', head: true }).then((r) => { const el = root.querySelector('#dvConn'); if (el) el.textContent = r.error ? `エラー：${r.error.message}` : 'OK'; });
+          const cb = root.querySelector('#dvOv');
+          const mark = () => { const n = A.markOverflow(); root.querySelector('#dvOvN').textContent = cb.checked ? `この画面ではみ出し ${n} か所` : ''; };
+          cb.onchange = () => { document.body.classList.toggle('lz-check-overflow', cb.checked); try { localStorage.setItem('lz_ov', cb.checked ? '1' : ''); } catch (e) { /* noop */ } mark(); };
+          mark();
+        },
+        on: { logout: async () => { await A.sb.auth.signOut(); A.L.member = null; A.me = null; A.renderLogin('top'); } },
+      };
+    },
+  };
+  // はみ出しの検出：文字や子要素が枠より広い・高い要素に印を付ける
+  A.markOverflow = () => {
+    document.querySelectorAll('.lz-ov').forEach((e) => e.classList.remove('lz-ov'));
+    if (!document.body.classList.contains('lz-check-overflow')) return 0;
+    let n = 0;
+    document.querySelectorAll('#app *, .topbar *, .tabbar *').forEach((e) => {
+      const cs = getComputedStyle(e);
+      if (cs.display === 'none' || /auto|scroll/.test(cs.overflowX)) return;
+      if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0 && !e.closest('.scroll,pre,table')) { e.classList.add('lz-ov'); n++; }
+    });
+    return n;
+  };
+  try { if (localStorage.getItem('lz_ov')) document.body.classList.add('lz-check-overflow'); } catch (e) { /* noop */ }
 
   // ---------- 会員証 ----------
   const memberCard = (big) => {
@@ -428,7 +598,7 @@
             try { await A.setTeamPrivacy(t.id, pvf.hide_scores.checked, pvf.hide_players.checked); A.toast('非公開設定を保存しました'); A.render(); } catch (x) { A.toast(x.message, true); }
           };
         },
-        on: { logout: async () => { if (!A.confirm('ログアウトしますか？')) return; await A.sb.auth.signOut(); A.L.member = null; A.me = null; A.renderLogin(); } },
+        on: { logout: async () => { if (!A.confirm('ログアウトしますか？')) return; await A.sb.auth.signOut(); A.L.member = null; A.me = null; A.renderLogin('top'); } },
       };
     },
   };
@@ -446,7 +616,8 @@
           <label>お店${fixed && !isAdmin() ? `<div class="lz-val">${esc(storeName(fixed))}</div><input type="hidden" name="store" value="${esc(fixed)}">` : `<select name="store">${A.L.stores.filter((s) => s.active).map((s) => A.opt(s.id, s.name, st)).join('')}</select>`}</label>
           <label>会員番号<input name="no" inputmode="numeric" required placeholder="会員証の MEMBER No."></label>
           <div class="actions"><button class="primary">確認する</button></div></form></div>
-        <div id="sres"></div>`,
+        <div id="sres"></div>
+        ${M().position_type === 'staff' ? '<button class="block" id="sLogout" style="margin-top:16px">ログアウト</button>' : ''}`,
         after: (root) => {
           const res = root.querySelector('#sres');
           const show = async (no, store) => {
@@ -463,6 +634,8 @@
               try { chk(await A.sb.rpc('use_coupon', { p_coupon_id: b.dataset.use, p_store_id: store })); A.toast('使用済みにしました'); await show(no, store); } catch (x) { A.toast(x.message, true); }
             }));
           };
+          const lo = root.querySelector('#sLogout');
+          if (lo) lo.onclick = async () => { if (!A.confirm('ログアウトしますか？')) return; await A.sb.auth.signOut(); A.L.member = null; A.me = null; A.renderLogin('top'); };
           root.querySelector('#sf').onsubmit = async (e) => {
             e.preventDefault();
             const v = A.form(e.target);
@@ -496,11 +669,13 @@
     ]).then((r) => r.map(chk));
     A.L.teams = teams || []; A.L.stores = stores || [];
     const memName = (id) => ((members || []).find((m) => m.user_id === id) || {}).name || '';
+    const pendingStaff = (members || []).filter((m) => m.position_type === 'staff' && m.status === 'pending');
     const teamCount = (id) => (members || []).filter((m) => m.team_id === id).length;
     box.innerHTML = `
+      ${pendingStaff.length ? `<div class="card lz-alert"><div class="title">店舗スタッフの承認待ち ${pendingStaff.length}人</div>${pendingStaff.map((m) => `<div class="lz-row" style="margin-top:6px"><div class="small"><b>${esc(m.name)}</b>（${esc(storeName(m.requested_store_id))}）<br><span class="muted">${esc(m.email)}</span></div><span><button class="sm primary" data-a="approve" data-id="${esc(m.user_id)}">承認</button> <button class="sm" data-a="reject" data-id="${esc(m.user_id)}">見送る</button></span></div>`).join('')}</div>` : ''}
       ${A.fsec('チーム', `${A.L.teams.length}チーム`, `<button class="sm primary" data-a="team">チームを追加</button>
         <table class="lz-t"><tr><th>チーム</th><th>会員</th><th>非公開</th><th></th></tr>${A.L.teams.map((t) => `<tr class="${t.active ? '' : 'muted'}"><td>${esc(t.name)}${t.active ? '' : '（停止）'}</td><td>${teamCount(t.id)}</td><td class="small">${t.hide_scores ? 'スコア' : ''}${t.hide_scores && t.hide_players ? '・' : ''}${t.hide_players ? '選手名' : ''}${!t.hide_scores && !t.hide_players ? 'なし' : ''}</td><td><button class="sm" data-a="team" data-id="${esc(t.id)}">編集</button> <button class="sm" data-a="view" data-id="${esc(t.id)}">記録</button></td></tr>`).join('')}</table>`, true)}
-      ${A.fsec('会員', `${(members || []).length}人`, `<table class="lz-t"><tr><th>No.</th><th>名前</th><th>チーム・立場</th><th></th></tr>${(members || []).map((m) => `<tr class="${m.status === 'active' ? '' : 'muted'}"><td>${m.member_no}</td><td>${esc(m.name)}<div class="small muted">${esc(m.email)}</div></td><td class="small">${esc(A.lteamName(m.team_id) || '—')}<br>${esc(POS_LABEL[m.position_type])}${m.is_team_leader ? '・代表' : ''}${m.is_admin ? '・管理者' : ''}${m.staff_store_id ? `・${esc(storeName(m.staff_store_id))}スタッフ` : ''}${m.status !== 'active' ? `・${m.status === 'pending' ? '承認待ち' : '停止'}` : ''}</td><td><button class="sm" data-a="member" data-id="${esc(m.user_id)}">編集</button></td></tr>`).join('')}</table>`)}
+      ${A.fsec('会員', `${(members || []).length}人`, `<table class="lz-t"><tr><th>No.</th><th>名前</th><th>チーム・立場</th><th></th></tr>${(members || []).map((m) => `<tr class="${m.status === 'active' ? '' : 'muted'}"><td>${m.member_no}</td><td>${esc(m.name)}<div class="small muted">${esc(m.email)}</div></td><td class="small">${esc(A.lteamName(m.team_id) || '—')}<br>${esc(POS_ALL[m.position_type] || '')}${m.is_team_leader ? '・代表' : ''}${m.is_admin ? '・管理者' : ''}${m.staff_store_id ? `・${esc(storeName(m.staff_store_id))}スタッフ` : ''}${m.status !== 'active' ? `・${m.status === 'pending' ? '承認待ち' : '停止'}` : ''}</td><td><button class="sm" data-a="member" data-id="${esc(m.user_id)}">編集</button></td></tr>`).join('')}</table>`)}
       ${A.fsec('クーポンの出し方', `${A.X.rules.length}件`, `<button class="sm primary" data-a="rule">出し方を追加</button>
         <table class="lz-t"><tr><th>名前・条件</th><th>受け取る人</th><th>内容</th><th></th></tr>${A.X.rules.map((r) => `<tr class="${r.active ? '' : 'muted'}"><td>${esc(r.name)}<div class="small muted">${esc((TRIG[r.trigger_kind] || [])[1] || r.trigger_kind)}${r.threshold ? `：${r.threshold}` : ''}${r.game_scope !== 'all' ? `・${r.game_scope === 'official' ? '公式戦のみ' : '練習試合のみ'}` : ''}${r.active ? '' : '・停止中'}</div></td><td class="small">${esc(r.trigger_kind === 'match_made' ? '両チームの選手' : RECIP[r.recipients])}</td><td class="small">${esc(r.benefit)}<div class="muted">${esc(storesText(r.store_ids))}${r.valid_days ? `・${r.valid_days}日` : '・期限なし'}</div></td><td><button class="sm" data-a="rule" data-id="${esc(r.id)}">編集</button></td></tr>`).join('')}</table>`)}
       ${A.fsec('店舗', `${A.L.stores.length}店`, `<button class="sm primary" data-a="store">店舗を追加</button><table class="lz-t">${A.L.stores.map((s) => `<tr class="${s.active ? '' : 'muted'}"><td>${esc(s.name)}${s.active ? '' : '（停止）'}</td><td><button class="sm" data-a="store" data-id="${esc(s.id)}">編集</button></td></tr>`).join('')}</table>`)}
@@ -515,6 +690,19 @@
       document.getElementById('af').onsubmit = async (e) => { e.preventDefault(); try { await onSave(A.form(e.target)); } catch (x) { A.toast(x.message, true); } };
     };
     if (a === 'view') { await A.viewTeam(id); return; }
+    if (a === 'approve' || a === 'reject') {
+      const m = members.find((x) => x.user_id === id);
+      if (a === 'approve') {
+        if (!A.confirm(`${m.name} さんを ${storeName(m.requested_store_id)} のスタッフとして承認しますか？`)) return;
+        chk(await A.sb.from('members').update({ staff_store_id: m.requested_store_id, status: 'active' }).eq('user_id', id));
+        A.toast('承認しました');
+      } else {
+        if (!A.confirm(`${m.name} さんの登録を見送り、利用停止にしますか？`)) return;
+        chk(await A.sb.from('members').update({ status: 'stopped' }).eq('user_id', id));
+        A.toast('見送りました');
+      }
+      drawAdmin(); return;
+    }
     if (a === 'void') { if (!A.confirm('このクーポンを取り消しますか？')) return; chk(await A.sb.rpc('void_coupon', { p_coupon_id: id })); A.toast('取り消しました'); drawAdmin(); return; }
     if (a === 'team') {
       const t = A.L.teams.find((x) => x.id === id) || { active: true, hide_scores: true, hide_players: true, sort: 0 };
@@ -536,7 +724,7 @@
       sheetForm(`<h2>会員の編集</h2><div class="card"><b>No.${m.member_no} ${esc(m.name)}</b><div class="small muted">${esc(m.email)}</div></div>
         <label>名前<input name="name" required value="${esc(m.name)}"></label>
         <label>チーム<select name="team_id">${A.opt('', '（なし）', m.team_id || '')}${A.L.teams.map((t) => A.opt(t.id, t.name, m.team_id || '')).join('')}</select></label>
-        <label>立場<select name="position_type">${Object.entries(POS_LABEL).map(([v, l]) => A.opt(v, l, m.position_type)).join('')}</select></label>
+        <label>立場<select name="position_type">${Object.entries(POS_ALL).map(([v, l]) => A.opt(v, l, m.position_type)).join('')}</select></label>
         <label class="lz-check"><input type="checkbox" name="is_team_leader" ${m.is_team_leader ? 'checked' : ''}>チームの代表（スコアの確定、クーポンの発行、非公開設定）</label>
         <label>店舗スタッフ<select name="staff_store_id">${A.opt('', '（スタッフではない）', m.staff_store_id || '')}${A.L.stores.map((s) => A.opt(s.id, s.name, m.staff_store_id || '')).join('')}</select></label>
         <label>状態<select name="status">${[['active', '利用中'], ['pending', '承認待ち'], ['stopped', '停止']].map(([v, l]) => A.opt(v, l, m.status)).join('')}</select></label>
@@ -587,10 +775,22 @@
   // 他チームの記録を見ているときの帯、上のバーの表示
   const render0 = A.render;
   A.render = () => {
+    const m = A.L.member;
+    if (A.me && m) {
+      // 承認待ち・停止中は、案内の画面へ
+      if (m.status !== 'active') { A.afterAuth(); return; }
+      // 店舗スタッフは、店舗の画面と開発者メニューだけ
+      if (m.position_type === 'staff' && !m.is_admin && !['store', 'dev'].includes(A.route().name)) { location.replace('#/store'); return; }
+    }
     render0();
     if (!A.me) return;
+    const staffOnly = m && m.position_type === 'staff' && !m.is_admin;
+    document.getElementById('tabbar').hidden = staffOnly;
+    document.body.classList.toggle('lz-staff', !!staffOnly);
+    if (document.body.classList.contains('lz-check-overflow')) setTimeout(A.markOverflow, 300);
     const who = document.getElementById('who');
-    if (who) who.textContent = `${M().name || ''}${M().is_admin ? '（管理者）' : M().is_team_leader ? '（代表）' : M().position_type === 'supporter' ? '（応援者）' : ''}`;
+    if (who) who.textContent = `${M().name || ''}${M().is_admin ? '（管理者）' : M().is_team_leader ? '（代表）' : M().position_type === 'supporter' ? '（応援者）' : M().position_type === 'staff' ? `（${storeName(M().staff_store_id)}）` : ''}`;
+    if (who) who.setAttribute('href', staffOnly ? '#/store' : '#/mypage');
     const b = document.getElementById('banner');
     if (A.viewingOther()) {
       b.innerHTML = `<span>${esc(A.lteamName(A.L.viewTeam))} の記録を表示中（見るだけ）</span> <button class="sm" id="backOwn">自チームに戻る</button>`;

@@ -73,3 +73,20 @@
 .lz-t button, .lz-t .btn { white-space: nowrap; }
 .lz-t td:first-child { white-space: nowrap; }
 .lz-t td:last-child { white-space: nowrap; text-align: right; }
+
+/* ログイン前のトップ：ログイン／新規会員登録、右下の店舗ボタン、左下の開発者ボタン（見えない） */
+.lz-choice { display: grid; gap: 10px; }
+.lz-choice h1 { margin: 0 0 4px; font-size: 18px; text-align: center; }
+.lz-choice button { min-height: 48px; font-size: 16px; }
+.lz-login .card h1 { font-size: 18px; margin: 0 0 6px; }
+.lz-storebtn { position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); width: 64px; height: 64px; border-radius: 50%; border: 0; background: #fff; color: #1f7a3a; box-shadow: 0 2px 10px rgba(0,0,0,.18); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; font-size: 11px; font-weight: 700; z-index: 30; cursor: pointer; }
+.lz-storebtn svg { width: 26px; height: 26px; }
+.lz-devbtn { position: fixed; left: 0; bottom: 0; width: 56px; height: 56px; padding: 0; border: 0; background: transparent; opacity: 0; z-index: 30; cursor: default; }
+.lz-devbtn:focus-visible { opacity: .3; outline: 2px dashed #999; }
+.lz-login.store .lz-login-lead, .lz-login.store h1 { color: #0e4a22; }
+.lz-login.store .card { border-top: 4px solid #0e4a22; }
+body.lz-staff { padding-bottom: 0; }
+
+/* 開発者メニュー：文字のはみ出しチェック */
+.lz-ov { outline: 2px solid #e00 !important; outline-offset: -1px; }
+body.lz-staff .pgback { display: none; }
