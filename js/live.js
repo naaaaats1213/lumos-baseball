@@ -167,7 +167,7 @@
               const mine = d.team_id === (A.L.member || {}).team_id || (A.L.member || {}).is_admin;
               box.innerHTML = A.renderLive(d, { extra: mine && d.game ? `<div class="actions"><a class="btn" href="#/game/${esc(gid)}">スコア入力へ</a><button data-act="lzShare" data-t="games" data-id="${esc(gid)}">共有URL</button></div>` : '' });
               if (statusOf(d) !== 'live') stopTimer();
-            } catch (e) { box.innerHTML = `<div class="card st-no">${esc(e.message)}</div>`; stopTimer(); }
+            } catch (e) { box.innerHTML = `<div class="card st-no">${esc(A.jaError(e))}</div>`; stopTimer(); }
           };
           stopTimer();
           draw();
@@ -233,7 +233,7 @@
         const st = statusOf(d);
         if (st === 'final' || st === 'cancelled') { clearInterval(t); t = 0; }
       } catch (e) {
-        root.innerHTML = `<div class="lz-login"><div class="card"><h1>試合を表示できません</h1><p class="small">${esc(e.message)}</p><a class="btn" href="${esc(appUrl)}">LUMOS アプリを開く</a></div></div>`;
+        root.innerHTML = `<div class="lz-login"><div class="card"><h1>試合を表示できません</h1><p class="small">${esc(A.jaError(e))}</p><a class="btn" href="${esc(appUrl)}">LUMOS アプリを開く</a></div></div>`;
         clearInterval(t); t = 0;
       }
     };

@@ -614,6 +614,7 @@
   App.isManager = () => !!(App.me && App.me.is_manager);
   App.isLocked = (g) => !!g && g.locked === '1';
   App.toast = (msg, err) => {
+    if (err && App.jaError) msg = App.jaError(msg);
     const t = document.getElementById('toast');
     t.textContent = msg;
     t.className = 'toast' + (err ? ' err' : '');
@@ -731,7 +732,7 @@
       if (keepY != null) window.scrollTo(0, keepY);
     } catch (e) {
       console.error(e);
-      root.innerHTML = `<div class="card alert">表示エラー：${esc(e.message)}</div>`;
+      root.innerHTML = `<div class="card alert">${esc(App.jaError ? App.jaError(e) : '表示の途中で問題が起きました。画面を読み込み直してください。')}</div>`;
     }
   };
 

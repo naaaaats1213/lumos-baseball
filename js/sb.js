@@ -19,16 +19,39 @@
   // LUMOS の情報：ログイン中の人、会員、チーム、店舗
   A.L = { user: null, member: null, teams: [], stores: [], viewTeam: null, memberNames: {} };
 
-  // Supabase のエラーを日本語に
-  A.sbMsg = (e) => {
-    const m = String((e && (e.message || e.error_description)) || e || '');
-    if (/row-level security|permission denied/i.test(m)) return '保存する権限がありません';
-    if (/Failed to fetch|NetworkError|network/i.test(m)) return '通信できませんでした。電波を確認して、もう一度押してください';
-    if (/JWT|expired/i.test(m)) return 'ログインの有効期限が切れました。もう一度ログインしてください';
-    return m || 'エラーが起きました';
+  // エラーを日本語に（Supabase・ブラウザの英語のメッセージを置き換える。元の文は console に残す）
+  const hasJa = (m) => /[\u3040-\u30ff\u4e00-\u9fff]/.test(m);
+  const JA = [
+    [/after (\d+) seconds?/i, (m) => `安全のため、${m[1]}秒たってから、もう一度メールを送ってください。`],
+    [/rate limit|too many (requests|emails)|over_email_send_rate_limit|429/i, () => 'メールを送れる回数の上限に達しました。1時間ほど待ってから、もう一度お試しください。'],
+    [/signups? (are )?not allowed|user not found|otp_disabled/i, () => 'このメールアドレスは登録されていません。新規登録から進んでください。'],
+    [/token has expired|invalid (otp|token)|otp_expired|email link is invalid|token.*(expired|invalid)/i, () => 'コードが違うか、有効期限が切れています。もう一度メールを送ってやり直してください。'],
+    [/unable to validate email|invalid (email|format)|email address .*invalid|email_address_invalid/i, () => 'メールアドレスの形が正しくありません。'],
+    [/email not confirmed/i, () => 'メールアドレスの確認が終わっていません。届いたメールのリンクを押してください。'],
+    [/jwt|refresh token|session (not found|expired|missing)|auth session missing/i, () => 'ログインの有効期限が切れました。もう一度ログインしてください。'],
+    [/row-level security|permission denied|not authorized|insufficient_privilege|42501/i, () => 'この操作をする権限がありません。'],
+    [/duplicate key|already (exists|registered)|unique constraint|23505/i, () => 'すでに登録されています。'],
+    [/violates foreign key|23503/i, () => '関連するデータが見つかりません。画面を読み込み直してください。'],
+    [/violates check constraint|23514/i, () => '入力の内容が正しくありません。'],
+    [/null value in column|not-null|23502/i, () => '入力されていない項目があります。'],
+    [/value too long|22001/i, () => '入力が長すぎます。'],
+    [/invalid input syntax|22P02|out of range/i, () => '入力の形が正しくありません。'],
+    [/could not find the function|schema cache|PGRST20/i, () => 'アプリとデータベースの版が合っていません。LUMOSの管理者に連絡してください。'],
+    [/failed to fetch|networkerror|network request failed|load failed|err_internet|timeout|aborted/i, () => '通信できませんでした。電波を確認して、もう一度お試しください。'],
+    [/clipboard|not allowed by the user agent/i, () => 'コピーできませんでした。文字を長押しして、手でコピーしてください。'],
+    [/cannot read|undefined|is not a function|typeerror|referenceerror|null/i, () => '表示の途中で問題が起きました。画面を読み込み直してください。'],
+  ];
+  A.jaError = (e) => {
+    const m = String((e && (e.message || e.error_description || e.msg)) || e || '').trim();
+    const code = String((e && (e.code || e.error_code || e.status)) || '');
+    if (m && hasJa(m)) return m;
+    if (m) console.warn('[LUMOS] エラーの原文:', m, code);
+    for (const [re, f] of JA) { const hit = re.exec(m) || re.exec(code); if (hit) return f(hit); }
+    return 'うまく処理できませんでした。時間をおいて、もう一度お試しください。';
   };
+  A.sbMsg = A.jaError;
   const chk = (r) => {
-    if (r && r.error) { const err = new Error(A.sbMsg(r.error)); err.sb = r.error; if (r.error.code === '40001') err.status = 409; throw err; }
+    if (r && r.error) { const err = new Error(A.jaError(r.error)); err.sb = r.error; if (r.error.code === '40001') err.status = 409; throw err; }
     return r ? r.data : null;
   };
   A.sbChk = chk;
@@ -289,7 +312,7 @@
     const r = await batch0(ops, okMsg);
     const ids = A._afterLock || [];
     A._afterLock = [];
-    for (const id of ids) { try { await A.issueCoupons(id); } catch (e) { A.toast('クーポンの発行：' + e.message, true); } }
+    for (const id of ids) { try { await A.issueCoupons(id); } catch (e) { A.toast('クーポンの発行：' + A.jaError(e), true); } }
     return r;
   };
 

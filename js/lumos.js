@@ -162,14 +162,14 @@
         chk(await A.sb.auth.signInWithOtp({ email, options: { shouldCreateUser: M0.create, emailRedirectTo: location.origin + location.pathname } }));
         f1.hidden = true; f2.hidden = false; document.getElementById('sentTo').textContent = email; f2.code.focus();
       } catch (x) {
-        err.textContent = /signups? not allowed|not found|Signups not allowed/i.test(x.message) ? 'このメールアドレスは登録されていません。新規登録から進んでください。' : x.message;
+        err.textContent = A.jaError(x.sb || x);
       } finally { b.disabled = false; }
     };
     f2.onsubmit = async (e) => {
       e.preventDefault(); err.textContent = '';
       try { chk(await A.sb.auth.verifyOtp({ email, token: f2.code.value.trim(), type: 'email' })); }
-      catch (x) { err.textContent = /expired|invalid|token/i.test(x.message) ? 'コードが違うか、有効期限が切れています' : x.message; return; }
-      try { await A.afterAuth(); } catch (x) { err.textContent = x.message; }
+      catch (x) { err.textContent = A.jaError(x.sb || x); return; }
+      try { await A.afterAuth(); } catch (x) { err.textContent = A.jaError(x); }
     };
     document.getElementById('lback').onclick = () => { f2.hidden = true; f1.hidden = false; };
     document.getElementById('back').onclick = () => A.renderLogin(isStore ? 'store_top' : 'top');
@@ -269,7 +269,7 @@
         A.toast('会員登録が終わりました');
         setIntent('member');
         await A.afterAuth();
-      } catch (x) { document.getElementById('rerr').textContent = x.message; }
+      } catch (x) { document.getElementById('rerr').textContent = A.jaError(x); }
     };
     document.getElementById('rout').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin('top'); };
   };
@@ -309,7 +309,7 @@
         chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, name: nm.name, kana: nm.kana, position_type: 'staff', requested_store_id: v.store }));
         setIntent('store');
         await A.afterAuth();
-      } catch (x) { document.getElementById('serr').textContent = x.message; }
+      } catch (x) { document.getElementById('serr').textContent = A.jaError(x); }
     };
     document.getElementById('sout').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin('top'); };
   };
@@ -528,7 +528,7 @@
             const others = A.X.applies.filter((x) => x.post_id === a.post_id && x.id !== a.id && x.status === 'pending');
             for (const o of others) chk(await A.sb.from('match_applies').update({ status: 'declined' }).eq('id', o.id));
             let n = 0;
-            try { n = chk(await A.sb.rpc('issue_match_coupons', { p_post_id: a.post_id })) || 0; } catch (x) { A.toast('クーポンの発行：' + x.message, true); }
+            try { n = chk(await A.sb.rpc('issue_match_coupons', { p_post_id: a.post_id })) || 0; } catch (x) { A.toast('クーポンの発行：' + A.jaError(x), true); }
             await refresh(`練習試合が成立しました${n ? `（クーポン ${n} 件）` : ''}`);
           },
           closePost: async (el) => { if (!A.confirm('この募集を締め切りますか？')) return; chk(await A.sb.from('match_posts').update({ status: 'closed' }).eq('id', el.dataset.id)); await refresh('締め切りました'); },
