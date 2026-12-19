@@ -563,6 +563,25 @@ grant usage, select on all sequences in schema public to authenticated;
 revoke all on all tables in schema public from anon;
 
 -- ============================================================
+-- 10d. 関数を呼べる人を絞る（ログインしていない人は呼べない。トリガー用の関数は外から呼べない）
+-- ============================================================
+do $$
+declare f text;
+begin
+  foreach f in array array[
+    'me_team()', 'me_is_admin()', 'me_is_leader()', 'me_staff_store()', 'me_can_write_team(uuid)', 'me_active()',
+    'team_record_visible(uuid, text)', 'team_shared_records(uuid)', 'set_team_privacy(uuid, boolean, boolean)',
+    'issue_game_coupons(text, jsonb)', 'issue_match_coupons(uuid)', 'use_coupon(uuid, uuid)', 'void_coupon(uuid)',
+    'find_member_by_no(integer)', 'apply_batch(uuid, jsonb)'] loop
+    execute format('revoke all on function public.%s from public, anon', f);
+    execute format('grant execute on function public.%s to authenticated', f);
+  end loop;
+  foreach f in array array['members_guard()', 'members_insert_guard()', 'team_records_guard()'] loop
+    execute format('revoke all on function public.%s from public, anon, authenticated', f);
+  end loop;
+end $$;
+
+-- ============================================================
 -- 11. 初期データ（系列店）。すでにあれば追加しない
 -- ============================================================
 insert into stores (name, sort)
