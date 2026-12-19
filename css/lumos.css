@@ -1,0 +1,75 @@
+/* LUMOS：スタジアムの配色（緑・白）と会員証 */
+:root { --green: #1f7a3a; --green2: #1f7a3a; --bg: #eef3ec; --paper: #ffffff; --line: #d9e3d6; --chip: #e3ede0; --lz-dark: #0e4a22; --lz-red: #d62828; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --green: #5bb88a; --green2: #7fd1a8; --bg: #0f1712; --paper: #18221b; --line: #2a3a2e; --chip: #223026; }
+  :root:not([data-theme="light"]) .topbar { background: #12391f; }
+}
+.topbar { background: #1f7a3a; }
+.lz-brand { display: flex; align-items: center; }
+.tabbar a.on { color: #1f7a3a; }
+.banner { background: #fff4d6; color: #5a3b00; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* ログイン・会員登録 */
+.lz-login { max-width: 420px; margin: 24px auto; padding: 0 12px; }
+.lz-login-mark { display: flex; justify-content: center; margin-bottom: 8px; }
+.lz-login-lead { text-align: center; font-weight: 700; margin: 4px 0 14px; }
+.lz-login label { display: block; margin-top: 8px; font-size: 13px; }
+.lz-login input, .lz-login select { width: 100%; }
+.lz-step { display: flex; align-items: center; gap: 8px; font-weight: 700; margin: 14px 0 6px; }
+.lz-step span { width: 22px; height: 22px; border-radius: 50%; background: #1f7a3a; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+.lz-val { padding: 8px 10px; background: var(--chip); border-radius: 8px; font-size: 14px; }
+.lz-radios { display: grid; gap: 6px; }
+.lz-radio { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.lz-login .lz-radio input { width: auto; margin: 0; }
+
+/* 会員証 */
+.lz-card { display: block; position: relative; margin: 10px 0 12px; padding: 12px 14px; border-radius: 14px; background: #1f7a3a; color: #fff; border: 2px solid #fff; outline: 1px solid #1f7a3a; text-decoration: none; }
+.lz-card-top { display: flex; justify-content: space-between; align-items: center; }
+.lz-card-no { font-size: 12px; letter-spacing: .08em; color: #d7ecd9; font-variant-numeric: tabular-nums; }
+.lz-card-name { font-size: 18px; font-weight: 800; margin-top: 2px; }
+.lz-card-sub { font-size: 12px; color: #d7ecd9; }
+.lz-card-btn { display: inline-block; margin-top: 8px; background: #fff; color: #1f7a3a; border-radius: 6px; padding: 3px 9px; font-size: 12px; font-weight: 700; }
+.lz-card.big { padding: 18px; }
+.lz-card.big .lz-card-no { font-size: 18px; color: #fff; }
+.lz-card.big .lz-card-name { font-size: 24px; }
+
+/* セクション */
+.lz-sec { margin: 14px 0; }
+.lz-sec h2 { display: flex; align-items: center; gap: 6px; font-size: 15px; margin: 0 0 6px; color: #1f7a3a; }
+.lz-sec h2 .ic { width: 18px; height: 18px; }
+.lz-more { margin-left: auto; font-size: 12px; font-weight: 400; }
+.lz-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.lz-row > div { min-width: 0; }
+.lz-alert { border-left: 4px solid var(--lz-red); }
+.lz-tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--chip); white-space: nowrap; }
+.lz-tag.matched { background: #1f7a3a; color: #fff; }
+.lz-tag.closed { opacity: .7; }
+.lz-aps { border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 6px; display: grid; gap: 6px; }
+
+/* クーポン */
+.lz-coupon { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin: 6px 0; border-radius: 12px; background: var(--paper); border: 1px solid var(--line); border-left: 6px solid #1f7a3a; }
+.lz-coupon-l { color: #1f7a3a; }
+.lz-coupon-b { flex: 1; min-width: 0; }
+.lz-coupon-t { font-weight: 700; }
+.lz-coupon-v { font-size: 16px; font-weight: 800; color: #1f7a3a; }
+.lz-coupon.used, .lz-coupon.expired, .lz-coupon.void { opacity: .6; border-left-color: #9aa39c; }
+.lz-show { text-align: center; }
+.lz-show-c { margin: 10px 0; padding: 14px; border-radius: 12px; border: 2px dashed #1f7a3a; }
+.lz-show-v { font-size: 22px; font-weight: 800; color: #1f7a3a; margin: 4px 0; }
+.lz-show-code { font-size: 14px; margin: 6px 0; }
+.lz-show-code b { font-size: 20px; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
+
+/* 表・チェック */
+.lz-t { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+.lz-t th, .lz-t td { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.lz-t th { font-size: 12px; color: var(--muted); font-weight: 600; }
+.lz-check { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; }
+.lz-check input { width: auto; margin-top: 3px; }
+.lz-check > span { display: flex; flex-direction: column; }
+.lz-checks { display: grid; gap: 2px; }
+#sheet-body label, #app form label { display: block; margin-top: 8px; font-size: 13px; }
+#sheet-body label.lz-check, #app form label.lz-check { display: flex; font-size: 14px; }
+
+.lz-t button, .lz-t .btn { white-space: nowrap; }
+.lz-t td:first-child { white-space: nowrap; }
+.lz-t td:last-child { white-space: nowrap; text-align: right; }

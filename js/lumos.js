@@ -1,0 +1,621 @@
+// LUMOS の画面：ログイン・会員登録・ホーム・会員証・クーポン・練習試合・グラウンド・マイページ・管理・店舗
+(function () {
+  'use strict';
+  const A = window.App;
+  const esc = A.esc;
+  const chk = A.sbChk;
+  const ic = (k) => A.icon(k);
+
+  const POS_LABEL = { player: '選手（現役）', ob: '選手（OB）', supporter: '応援者' };
+  const SLOT_LABEL = { am: '午前', pm: '午後', all: '終日' };
+  const slotText = (s) => SLOT_LABEL[s] || s || '';
+  const GS_LABEL = { reserved: '予約済み', free: '空きあり（譲れる）', wanted: '使いたい' };
+  const TRIGGERS = [
+    ['win', '勝利', 'team'], ['draw', '引き分け', 'team'], ['loss', '敗戦（残念クーポン）', 'team'], ['shutout', '完封勝ち', 'team'],
+    ['big_score', '大量得点（○点以上）', 'team'], ['played', '試合に出場', 'team'], ['hr', '本塁打（○本以上）', 'personal'],
+    ['multi_hit', '猛打賞（○安打以上）', 'personal'], ['sb', '盗塁（○個以上）', 'personal'], ['so', '奪三振（○個以上）', 'personal'],
+    ['cg', '完投', 'personal'], ['match_made', 'アプリで練習試合が成立', 'match'],
+  ];
+  const TRIG = Object.fromEntries(TRIGGERS.map((t) => [t[0], t]));
+  const RECIP = { played: '出場した選手', achiever: '達成した選手', team: 'チームの会員全員', supporters: 'そのチームの応援者' };
+  const fmtD = (d) => (d ? A.fmtDate(String(d).slice(0, 10)) : '');
+  const jstDate = (ts) => (ts ? new Date(Date.parse(ts) + 9 * 3600e3).toISOString().slice(0, 10) : '');
+  const storeName = (id) => (A.L.stores.find((s) => s.id === id) || {}).name || '';
+  const storesText = (ids) => (ids && ids.length ? ids.map(storeName).filter(Boolean).join('・') : '系列店すべて');
+  const M = () => A.L.member || {};
+  const isAdmin = () => !!M().is_admin;
+  const isStaff = () => !!M().staff_store_id || isAdmin();
+
+  // ---------- ロゴ（案C：ボールの中に L、下に LUMOS） ----------
+  A.lumosMark = (size = 28) => `<svg viewBox="0 0 180 180" width="${size}" height="${size}" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#1f7a3a"/><circle cx="90" cy="78" r="46" fill="#fff"/><path d="M62 44 q14 34 0 68 M118 44 q-14 34 0 68" fill="none" stroke="#d62828" stroke-width="3" stroke-dasharray="5 4"/><text x="90" y="100" text-anchor="middle" font-size="62" font-weight="900" font-style="italic" fill="#1f7a3a" stroke="#fff" stroke-width="6" paint-order="stroke" font-family="'Arial Black','Hiragino Sans',sans-serif">L</text><text x="90" y="158" text-anchor="middle" font-size="30" font-weight="900" font-style="italic" fill="#fff" stroke="#0e4a22" stroke-width="6" paint-order="stroke" font-family="'Arial Black','Hiragino Sans',sans-serif">LUMOS</text></svg>`;
+
+  // ---------- LUMOS 側のデータ（クーポン・練習試合・グラウンド） ----------
+  A.X = { coupons: [], rules: [], posts: [], applies: [], grounds: [], slots: [] };
+  A.loadExtra = async () => {
+    if (!A.L.member) return;
+    const from = A.addDays(A.today(), -30);
+    const q = await Promise.all([
+      A.sb.from('coupons').select('*').eq('member_id', A.L.member.user_id).order('issued_at', { ascending: false }),
+      A.sb.from('coupon_rules').select('*').order('sort'),
+      A.sb.from('match_posts').select('*').gte('date', from).order('date'),
+      A.sb.from('match_applies').select('*').order('created_at'),
+      A.sb.from('grounds').select('*').order('name'),
+      A.sb.from('ground_slots').select('*').gte('date', A.today()).order('date'),
+    ]);
+    const [coupons, rules, posts, applies, grounds, slots] = q.map(chk);
+    Object.assign(A.X, { coupons: coupons || [], rules: rules || [], posts: posts || [], applies: applies || [], grounds: grounds || [], slots: slots || [] });
+  };
+  const load0 = A.load;
+  A.load = async () => {
+    const s = await load0();
+    try { await A.loadExtra(); } catch (e) { console.error(e); }
+    return s;
+  };
+  const refresh = async (msg) => { await A.loadExtra(); if (msg) A.toast(msg); A.render(); };
+
+  const couponState = (c) => (c.voided_at ? 'void' : c.used_at ? 'used' : c.expires_at && Date.parse(c.expires_at) < Date.now() ? 'expired' : 'ok');
+  const usable = () => A.X.coupons.filter((c) => couponState(c) === 'ok');
+
+  // ---------- ログイン（メールに届くコード） ----------
+  A.renderLogin = async () => {
+    document.getElementById('tabbar').hidden = true;
+    const root = document.getElementById('app');
+    const { data } = A.sb ? await A.sb.auth.getSession() : { data: null };
+    if (data && data.session) return A.renderRegister();
+    root.innerHTML = `
+      <div class="lz-login">
+        <div class="lz-login-mark">${A.lumosMark(96)}</div>
+        <p class="lz-login-lead">大分県の社会人野球チームの会員アプリ</p>
+        <div class="card">
+          <form id="lf1">
+            <label>メールアドレス<input type="email" name="email" autocomplete="email" required placeholder="例：name@example.com"></label>
+            <button class="primary block" style="margin-top:10px">ログイン用のコードを送る</button>
+          </form>
+          <form id="lf2" hidden>
+            <p class="small"><b id="sentTo"></b> にコードを送りました。メールに書かれた数字を入力してください。</p>
+            <label>コード<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="10" placeholder="数字"></label>
+            <button class="primary block" style="margin-top:10px">ログイン</button>
+            <button type="button" class="ghost block" id="lback" style="margin-top:6px">メールアドレスを入れ直す</button>
+          </form>
+          <p id="lerr" class="small st-no"></p>
+          <p class="small muted">はじめての方も、同じ手順で会員登録に進みます。パスワードはありません。</p>
+        </div>
+      </div>`;
+    if (!A.sb) { document.getElementById('lerr').textContent = '接続の設定（js/config.js）がまだありません'; return; }
+    const f1 = document.getElementById('lf1'), f2 = document.getElementById('lf2'), err = document.getElementById('lerr');
+    let email = '';
+    f1.onsubmit = async (e) => {
+      e.preventDefault(); err.textContent = '';
+      email = f1.email.value.trim();
+      const b = f1.querySelector('button'); b.disabled = true;
+      try {
+        chk(await A.sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } }));
+        f1.hidden = true; f2.hidden = false; document.getElementById('sentTo').textContent = email; f2.code.focus();
+      } catch (x) { err.textContent = x.message; } finally { b.disabled = false; }
+    };
+    f2.onsubmit = async (e) => {
+      e.preventDefault(); err.textContent = '';
+      try {
+        chk(await A.sb.auth.verifyOtp({ email, token: f2.code.value.trim(), type: 'email' }));
+      } catch (x) { err.textContent = /expired|invalid|token/i.test(x.message) ? 'コードが違うか、有効期限が切れています' : x.message; return; }
+      try { await A.boot(); } catch (x) { err.textContent = x.message; }
+    };
+    document.getElementById('lback').onclick = () => { f2.hidden = true; f1.hidden = false; };
+  };
+
+  // ---------- 会員登録（メール → チーム → 名前 → 立場） ----------
+  A.renderRegister = async () => {
+    document.getElementById('tabbar').hidden = true;
+    const root = document.getElementById('app');
+    try { await A.loadMember(); } catch (e) { root.innerHTML = `<div class="card alert">${esc(e.message)}</div>`; return; }
+    if (A.L.member) return A.boot();
+    const user = A.L.user;
+    const teams = A.L.teams.filter((t) => t.active);
+    root.innerHTML = `
+      <div class="lz-login">
+        <div class="lz-login-mark">${A.lumosMark(64)}</div>
+        <div class="card">
+          <h1>会員登録</h1>
+          <form id="rf">
+            <div class="lz-step"><span>1</span>メールアドレス</div>
+            <div class="lz-val">${esc(user.email || '')}</div>
+            <div class="lz-step"><span>2</span>チーム</div>
+            <select name="team_id" required>${A.opt('', '選んでください', '')}${teams.map((t) => A.opt(t.id, t.name, '')).join('')}</select>
+            ${teams.length ? '' : '<p class="small st-no">チームがまだ登録されていません。LUMOSの管理者に連絡してください。</p>'}
+            <p class="small muted">チームが一覧にないときは、LUMOSの管理者に登録を依頼してください。</p>
+            <div class="lz-step"><span>3</span>名前</div>
+            <input name="name" required maxlength="40" placeholder="例：永松 寛之" autocomplete="name">
+            <div class="lz-step"><span>4</span>立場</div>
+            <div class="lz-radios">${Object.entries(POS_LABEL).map(([v, l], i) => `<label class="lz-radio"><input type="radio" name="position_type" value="${v}" ${i === 0 ? 'checked' : ''}>${l}</label>`).join('')}</div>
+            <button class="primary block" style="margin-top:14px">登録する</button>
+          </form>
+          <p id="rerr" class="small st-no"></p>
+          <button class="ghost sm" id="rout" style="margin-top:8px">別のメールアドレスでログインし直す</button>
+        </div>
+      </div>`;
+    const f = document.getElementById('rf');
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const v = A.form(f);
+      if (!v.team_id) { document.getElementById('rerr').textContent = 'チームを選んでください'; return; }
+      if (!v.name) { document.getElementById('rerr').textContent = '名前を入力してください'; return; }
+      try {
+        chk(await A.sb.from('members').insert({ user_id: user.id, email: user.email, team_id: v.team_id, name: v.name, position_type: v.position_type }));
+        A.toast('会員登録が終わりました');
+        await A.boot();
+      } catch (x) { document.getElementById('rerr').textContent = x.message; }
+    };
+    document.getElementById('rout').onclick = async () => { await A.sb.auth.signOut(); A.renderLogin(); };
+  };
+  A.renderWhoAmI = () => A.renderRegister();
+
+  // ---------- 会員証 ----------
+  const memberCard = (big) => {
+    const m = M();
+    return `<a class="lz-card${big ? ' big' : ''}" href="#/card">
+      <div class="lz-card-top"><span class="lz-card-no">MEMBER No. ${String(m.member_no || '').padStart(4, '0')}</span>${A.lumosMark(big ? 40 : 28)}</div>
+      <div class="lz-card-name">${esc(m.name || '')}</div>
+      <div class="lz-card-sub">${esc((A.myTeam() || {}).name || 'チーム未登録')}・${esc(POS_LABEL[m.position_type] || '')}${m.is_team_leader ? '・チームの代表' : ''}</div>
+      <span class="lz-card-btn">提示でクーポン利用</span>
+    </a>`;
+  };
+  const couponCard = (c, showBtn = true) => {
+    const st = couponState(c);
+    const tag = { used: `使用済み ${fmtD(jstDate(c.used_at))}`, expired: '期限切れ', void: '取り消し' }[st];
+    return `<div class="lz-coupon ${st}">
+      <div class="lz-coupon-l">${ic('trophy')}</div>
+      <div class="lz-coupon-b"><div class="lz-coupon-t">${esc(c.title)}</div><div class="lz-coupon-v">${esc(c.benefit)}</div>
+      <div class="small muted">${esc(c.reason || '')}${c.expires_at ? `・期限 ${fmtD(jstDate(c.expires_at))}` : ''}・${esc(storesText(c.store_ids))}</div></div>
+      ${tag ? `<span class="lz-tag">${esc(tag)}</span>` : showBtn ? `<button class="primary sm" data-act="showCoupon" data-id="${esc(c.id)}">使う</button>` : ''}
+    </div>`;
+  };
+  const showCoupon = (id) => {
+    const c = A.X.coupons.find((x) => x.id === id);
+    if (!c) return;
+    A.sheet(`<div class="lz-show">
+      <div class="small muted">お店の人にこの画面を見せてください</div>
+      ${memberCard(true)}
+      <div class="lz-show-c"><div class="lz-coupon-t">${esc(c.title)}</div><div class="lz-show-v">${esc(c.benefit)}</div>
+      <div class="lz-show-code">確認コード <b>${esc(c.id.slice(0, 8).toUpperCase())}</b></div>
+      <div class="small muted">${esc(c.reason || '')}・${esc(storesText(c.store_ids))}${c.expires_at ? `・期限 ${fmtD(jstDate(c.expires_at))}` : ''}</div></div>
+      <p class="small muted">お店の人が「使用済み」にすると、このクーポンは使えなくなります。</p>
+      <div class="actions"><button data-act="reloadCoupon">使用済みになったか確認する</button></div></div>`, {
+      reloadCoupon: async () => { await A.loadExtra(); const n = A.X.coupons.find((x) => x.id === id); if (n && n.used_at) { A.closeSheet(); A.toast('使用済みになりました'); A.render(); } else A.toast('まだ使用済みになっていません'); },
+    });
+  };
+
+  // ---------- ホーム ----------
+  A.views.home = {
+    tab: 'home',
+    render() {
+      const today = A.today();
+      const mine = M().team_id;
+      const nextGames = (A.viewingOther() ? [] : A.S.games).filter((g) => (g.date || '') >= today && g.status !== 'final').sort((a, b) => (a.date + (a.start_time || '')).localeCompare(b.date + (b.start_time || ''))).slice(0, 2);
+      const lastGame = (A.viewingOther() ? [] : A.S.games).find((g) => g.status === 'final');
+      const open = A.X.posts.filter((p) => p.status === 'open' && p.date >= today && p.team_id !== mine).slice(0, 3);
+      const myPosts = A.X.posts.filter((p) => p.team_id === mine && p.status === 'open' && p.date >= today);
+      const newApplies = A.X.applies.filter((a) => a.status === 'pending' && myPosts.some((p) => p.id === a.post_id)).length;
+      const slots = A.X.slots.filter((s) => s.status !== 'reserved').slice(0, 3);
+      const cs = usable();
+      const gname = (id) => (A.X.grounds.find((g) => g.id === id) || {}).name || '';
+      return {
+        html: `
+        ${memberCard(false)}
+        <section class="lz-sec"><h2>${ic('trophy')}試合結果のクーポン<a class="lz-more" href="#/coupons">すべて</a></h2>
+          ${cs.length ? cs.slice(0, 2).map((c) => couponCard(c)).join('') : '<div class="card muted small">使えるクーポンはありません。試合結果を確定すると、条件に合った人にクーポンが届きます。</div>'}
+          ${cs.length > 2 ? `<div class="small muted">ほか ${cs.length - 2} 枚</div>` : ''}
+        </section>
+        <section class="lz-sec"><h2>${ic('cal')}次の試合<a class="lz-more" href="#/games">試合</a></h2>
+          ${nextGames.length ? nextGames.map((g) => `<a class="card link" href="#/game/${esc(g.id)}"><div class="title">${fmtD(g.date)} vs ${esc(A.teamName(g.opp_team_id, '相手未定'))}</div><div class="small muted">${esc(g.ballpark || '')} ${esc(g.start_time || '')}</div></a>`).join('') : '<div class="card muted small">予定している試合はありません。</div>'}
+          ${lastGame ? (() => { const l = A.gameLine(lastGame); return `<a class="card link" href="#/game/${esc(lastGame.id)}"><div class="small muted">前の試合</div><div class="title">${fmtD(lastGame.date)} vs ${esc(A.teamName(lastGame.opp_team_id))}　${l.our}-${l.opp} ${esc(l.res)}</div></a>`; })() : ''}
+        </section>
+        <section class="lz-sec"><h2>${ic('ball')}練習試合の募集<a class="lz-more" href="#/places">すべて</a></h2>
+          ${newApplies ? `<a class="card link lz-alert" href="#/places">自チームの募集に、返事待ちの申し込みが ${newApplies} 件あります</a>` : ''}
+          ${open.length ? open.map((p) => `<div class="card lz-row"><div><div class="title">${fmtD(p.date)} ${esc(slotText(p.time_slot))}</div><div class="small muted">${esc(A.lteamName(p.team_id))}・${esc(gname(p.ground_id) || p.place_note || '場所未定')}</div></div>${A.canWriteTeam() ? `<a class="btn primary sm" href="#/places?apply=${esc(p.id)}">申込</a>` : ''}</div>`).join('') : '<div class="card muted small">いま募集している練習試合はありません。</div>'}
+        </section>
+        <section class="lz-sec"><h2>${ic('pin')}グラウンド・練習場所<a class="lz-more" href="#/places#grounds">すべて</a></h2>
+          ${slots.length ? slots.map((s) => `<div class="card lz-row"><div><div class="title">${fmtD(s.date)} ${esc(slotText(s.time_slot))} ${esc(gname(s.ground_id))}</div><div class="small muted">${esc(GS_LABEL[s.status])}${s.team_id ? `・${esc(A.lteamName(s.team_id))}` : ''}</div></div></div>`).join('') : '<div class="card muted small">空き・使いたい場所の情報はありません。</div>'}
+        </section>
+        <section class="lz-sec"><a class="card link" href="#/shared"><div class="title">${ic('eye')}他チームの記録を見る</div><div class="small muted">非公開にしていないチームの試合結果・成績</div></a></section>`,
+        on: { showCoupon: (el) => showCoupon(el.dataset.id) },
+      };
+    },
+  };
+
+  A.views.card = {
+    tab: 'home',
+    render() {
+      const cs = usable();
+      return {
+        html: `${memberCard(true)}<p class="small muted center">お店でこの画面を見せると、会員番号でクーポンを確認できます。</p>
+        <section class="lz-sec"><h2>${ic('trophy')}使えるクーポン（${cs.length}枚）</h2>${cs.map((c) => couponCard(c)).join('') || '<div class="card muted small">ありません</div>'}</section>`,
+        on: { showCoupon: (el) => showCoupon(el.dataset.id) },
+      };
+    },
+  };
+
+  // ---------- クーポン ----------
+  A.views.coupons = {
+    tab: 'coupons',
+    render() {
+      const cs = usable();
+      const past = A.X.coupons.filter((c) => couponState(c) !== 'ok');
+      const rules = A.X.rules.filter((r) => r.active);
+      return {
+        html: `<h1>クーポン</h1>
+        <section class="lz-sec"><h2>使えるクーポン（${cs.length}枚）</h2>${cs.map((c) => couponCard(c)).join('') || '<div class="card muted small">使えるクーポンはありません。</div>'}</section>
+        ${A.fsec('使用済み・期限切れ', `${past.length}枚`, past.map((c) => couponCard(c, false)).join('') || '<div class="muted small">ありません</div>')}
+        ${A.fsec('クーポンがもらえる条件', `${rules.length}件`, rules.length ? `<table class="lz-t"><tr><th>条件</th><th>受け取る人</th><th>内容</th></tr>${rules.map((r) => `<tr><td>${esc(r.name)}<div class="small muted">${esc((TRIG[r.trigger_kind] || [])[1] || r.trigger_kind)}${r.threshold ? `（${r.threshold}）` : ''}</div></td><td>${esc(r.trigger_kind === 'match_made' ? '両チームの選手' : RECIP[r.recipients] || r.recipients)}</td><td>${esc(r.benefit)}<div class="small muted">${esc(storesText(r.store_ids))}${r.valid_days ? `・${r.valid_days}日間` : ''}</div></td></tr>`).join('')}</table>` : '<div class="muted small">まだ設定されていません。</div>')}`,
+        on: { showCoupon: (el) => showCoupon(el.dataset.id) },
+      };
+    },
+  };
+
+  // ---------- 練習試合・グラウンド ----------
+  const groundOptions = (cur) => `${A.opt('', '（未定・下に入力）', cur || '')}${A.X.grounds.map((g) => A.opt(g.id, g.name, cur || '')).join('')}`;
+  const slotSelect = (name, cur) => `<select name="${name}">${Object.entries(SLOT_LABEL).map(([v, l]) => A.opt(v, l, cur || 'all')).join('')}</select>`;
+  A.views.places = {
+    tab: 'places',
+    render(r) {
+      const today = A.today();
+      const mine = M().team_id;
+      const canW = A.canWriteTeam() && !!mine;
+      const gname = (id) => (A.X.grounds.find((g) => g.id === id) || {}).name || '';
+      const posts = A.X.posts.filter((p) => p.date >= today || p.status === 'matched');
+      const appliesOf = (pid) => A.X.applies.filter((a) => a.post_id === pid && a.status !== 'withdrawn');
+      const ST = { open: '募集中', matched: '成立', closed: '締め切り' };
+      const postCard = (p) => {
+        const own = p.team_id === mine;
+        const aps = appliesOf(p.id);
+        const myAp = aps.find((a) => a.team_id === mine);
+        return `<div class="card">
+          <div class="lz-row"><div><div class="title">${fmtD(p.date)} ${esc(slotText(p.time_slot))}</div>
+          <div class="small muted">${esc(A.lteamName(p.team_id))}・${esc(gname(p.ground_id) || p.place_note || '場所未定')}</div></div>
+          <span class="lz-tag ${p.status}">${ST[p.status]}${p.status === 'matched' ? `：${esc(A.lteamName(p.matched_team_id))}` : ''}</span></div>
+          ${p.note ? `<div class="small">${esc(p.note)}</div>` : ''}
+          ${own ? `${aps.length ? `<div class="lz-aps">${aps.map((a) => `<div class="lz-row"><div class="small"><b>${esc(A.lteamName(a.team_id))}</b>${a.note ? `：${esc(a.note)}` : ''}<span class="muted">（${{ pending: '返事待ち', accepted: '成立', declined: '見送り' }[a.status] || ''}）</span></div>${a.status === 'pending' && p.status === 'open' && canW ? `<span><button class="primary sm" data-act="accept" data-id="${esc(a.id)}">受ける</button> <button class="sm" data-act="decline" data-id="${esc(a.id)}">見送る</button></span>` : ''}</div>`).join('')}</div>` : '<div class="small muted">まだ申し込みはありません</div>'}
+            ${p.status === 'open' && canW ? `<div class="actions"><button class="sm ghost" data-act="closePost" data-id="${esc(p.id)}">募集を締め切る</button></div>` : ''}`
+            : p.status === 'open' && canW ? (myAp ? `<div class="small muted">申し込み済み（${{ pending: '返事待ち', accepted: '成立', declined: '見送り' }[myAp.status]}）${myAp.status === 'pending' ? ` <button class="sm ghost" data-act="withdraw" data-id="${esc(myAp.id)}">取り下げる</button>` : ''}</div>` : `<div class="actions"><button class="primary sm" data-act="apply" data-id="${esc(p.id)}">申し込む</button></div>`) : ''}
+        </div>`;
+      };
+      const gslots = (gid) => A.X.slots.filter((s) => s.ground_id === gid);
+      const html = `<h1>練習試合・グラウンド</h1>
+        <section class="lz-sec"><h2>${ic('ball')}練習試合の募集${canW ? '<button class="sm primary lz-more" data-act="newPost">募集を出す</button>' : ''}</h2>
+          ${posts.length ? posts.map(postCard).join('') : '<div class="card muted small">募集はありません。</div>'}
+        </section>
+        <section class="lz-sec" id="grounds"><h2>${ic('pin')}グラウンド・練習場所<button class="sm lz-more" data-act="newGround">場所を登録</button></h2>
+          ${A.X.grounds.length ? A.X.grounds.map((g) => `<div class="card">
+            <div class="lz-row"><div><div class="title">${esc(g.name)}</div><div class="small muted">${esc(g.address || '')}${A.safeUrl(g.map_url) ? ` <a href="${esc(A.safeUrl(g.map_url))}" target="_blank" rel="noopener">地図</a>` : ''}</div></div>
+            <button class="sm" data-act="newSlot" data-id="${esc(g.id)}">使用予定を登録</button></div>
+            ${g.booking_note ? `<div class="small">予約：${esc(g.booking_note)}</div>` : ''}
+            ${gslots(g.id).length ? `<table class="lz-t">${gslots(g.id).map((s) => `<tr><td>${fmtD(s.date)} ${esc(slotText(s.time_slot))}</td><td>${esc(GS_LABEL[s.status])}</td><td>${esc(s.team_id ? A.lteamName(s.team_id) : '')}${s.note ? `<div class="small muted">${esc(s.note)}</div>` : ''}</td><td>${s.created_by === M().user_id || isAdmin() ? `<button class="sm ghost" data-act="delSlot" data-id="${esc(s.id)}" >消す</button>` : ''}</td></tr>`).join('')}</table>` : '<div class="small muted">これからの使用予定はありません</div>'}
+          </div>`).join('') : '<div class="card muted small">まだ場所が登録されていません。</div>'}
+        </section>`;
+      const applySheet = (id) => {
+        const p = A.X.posts.find((x) => x.id === id);
+        if (!p) return;
+        A.sheet(`<h2>練習試合に申し込む</h2><div class="card"><b>${fmtD(p.date)} ${esc(slotText(p.time_slot))}</b><div class="small muted">${esc(A.lteamName(p.team_id))}・${esc(gname(p.ground_id) || p.place_note || '場所未定')}</div></div>
+          <form id="apf"><label>ひとこと（任意）<textarea name="note" rows="3" placeholder="例：9時集合でお願いしたいです"></textarea></label>
+          <div class="actions"><button class="primary">申し込む</button></div></form>`);
+        document.getElementById('apf').onsubmit = async (e) => {
+          e.preventDefault();
+          try { chk(await A.sb.from('match_applies').insert({ post_id: id, team_id: mine, note: e.target.note.value.trim(), created_by: M().user_id })); A.closeSheet(); await refresh('申し込みました'); } catch (x) { A.toast(x.message, true); }
+        };
+      };
+      return {
+        html,
+        after: () => { const a = r.q.get('apply'); if (a && canW) setTimeout(() => applySheet(a), 50); },
+        on: {
+          apply: (el) => applySheet(el.dataset.id),
+          withdraw: async (el) => { chk(await A.sb.from('match_applies').update({ status: 'withdrawn' }).eq('id', el.dataset.id)); await refresh('取り下げました'); },
+          decline: async (el) => { chk(await A.sb.from('match_applies').update({ status: 'declined' }).eq('id', el.dataset.id)); await refresh('見送りました'); },
+          accept: async (el) => {
+            const a = A.X.applies.find((x) => x.id === el.dataset.id);
+            if (!a || !A.confirm(`${A.lteamName(a.team_id)} との練習試合を成立にしますか？`)) return;
+            chk(await A.sb.from('match_applies').update({ status: 'accepted' }).eq('id', a.id));
+            chk(await A.sb.from('match_posts').update({ status: 'matched', matched_team_id: a.team_id }).eq('id', a.post_id));
+            const others = A.X.applies.filter((x) => x.post_id === a.post_id && x.id !== a.id && x.status === 'pending');
+            for (const o of others) chk(await A.sb.from('match_applies').update({ status: 'declined' }).eq('id', o.id));
+            let n = 0;
+            try { n = chk(await A.sb.rpc('issue_match_coupons', { p_post_id: a.post_id })) || 0; } catch (x) { A.toast('クーポンの発行：' + x.message, true); }
+            await refresh(`練習試合が成立しました${n ? `（クーポン ${n} 件）` : ''}`);
+          },
+          closePost: async (el) => { if (!A.confirm('この募集を締め切りますか？')) return; chk(await A.sb.from('match_posts').update({ status: 'closed' }).eq('id', el.dataset.id)); await refresh('締め切りました'); },
+          newPost: () => {
+            A.sheet(`<h2>練習試合の募集を出す</h2><form id="npf">
+              <label>日付<input type="date" name="date" required min="${A.today()}"></label>
+              <label>時間帯${slotSelect('time_slot', 'all')}</label>
+              <label>グラウンド<select name="ground_id">${groundOptions('')}</select></label>
+              <label>場所（一覧にないとき）<input name="place_note" maxlength="60" placeholder="例：相手チームのグラウンド希望"></label>
+              <label>ひとこと<textarea name="note" rows="3" placeholder="例：審判は各チーム1名ずつ"></textarea></label>
+              <div class="actions"><button class="primary">募集を出す</button></div></form>`);
+            document.getElementById('npf').onsubmit = async (e) => {
+              e.preventDefault();
+              const v = A.form(e.target);
+              try { chk(await A.sb.from('match_posts').insert({ team_id: mine, date: v.date, time_slot: v.time_slot, ground_id: v.ground_id || null, place_note: v.place_note, note: v.note, created_by: M().user_id })); A.closeSheet(); await refresh('募集を出しました'); } catch (x) { A.toast(x.message, true); }
+            };
+          },
+          newGround: () => {
+            A.sheet(`<h2>場所を登録</h2><form id="ngf">
+              <label>名前<input name="name" required maxlength="60" placeholder="例：宇佐市平成の森公園野球場"></label>
+              <label>住所<input name="address" maxlength="120"></label>
+              <label>地図のURL<input name="map_url" type="url" placeholder="https://"></label>
+              <label>予約の方法・連絡先<textarea name="booking_note" rows="2"></textarea></label>
+              <label>メモ<textarea name="note" rows="2"></textarea></label>
+              <div class="actions"><button class="primary">登録する</button></div></form>`);
+            document.getElementById('ngf').onsubmit = async (e) => {
+              e.preventDefault();
+              const v = A.form(e.target);
+              try { chk(await A.sb.from('grounds').insert({ ...v, created_by: M().user_id })); A.closeSheet(); await refresh('登録しました'); } catch (x) { A.toast(x.message, true); }
+            };
+          },
+          newSlot: (el) => {
+            const g = A.X.grounds.find((x) => x.id === el.dataset.id);
+            A.sheet(`<h2>使用予定を登録</h2><div class="card"><b>${esc(g.name)}</b></div><form id="nsf">
+              <label>日付<input type="date" name="date" required min="${A.today()}"></label>
+              <label>時間帯${slotSelect('time_slot', 'all')}</label>
+              <label>状況<select name="status">${Object.entries(GS_LABEL).map(([v, l]) => A.opt(v, l, 'reserved')).join('')}</select></label>
+              ${mine && A.canWriteTeam() ? `<label class="lz-check"><input type="checkbox" name="mine" checked>${esc(A.lteamName(mine))}として登録する</label>` : ''}
+              <label>メモ<input name="note" maxlength="80" placeholder="例：午後は空いています"></label>
+              <div class="actions"><button class="primary">登録する</button></div></form>`);
+            document.getElementById('nsf').onsubmit = async (e) => {
+              e.preventDefault();
+              const v = A.form(e.target);
+              try { chk(await A.sb.from('ground_slots').insert({ ground_id: g.id, date: v.date, time_slot: v.time_slot, status: v.status, note: v.note, team_id: v.mine === '1' ? mine : null, created_by: M().user_id })); A.closeSheet(); await refresh('登録しました'); } catch (x) { A.toast(x.message, true); }
+            };
+          },
+          delSlot: async (el) => { if (!A.confirm('この使用予定を消しますか？')) return; chk(await A.sb.from('ground_slots').delete().eq('id', el.dataset.id)); await refresh('消しました'); },
+        },
+      };
+    },
+  };
+
+  // ---------- 他チームの記録 ----------
+  A.views.shared = {
+    tab: 'home',
+    render() {
+      const mine = M().team_id;
+      const list = A.L.teams.filter((t) => t.active && t.id !== mine);
+      const row = (t) => {
+        const ok = A.teamShared(t);
+        const note = isAdmin() && t.hide_scores ? '（非公開。管理者のため見られます）' : ok ? (t.hide_players ? '試合のスコアを公開（選手名は非公開）' : '試合のスコア・選手名を公開') : '非公開';
+        return `<div class="card lz-row"><div><div class="title">${esc(t.name)}</div><div class="small muted">${esc(note)}</div></div>${ok ? `<button class="sm primary" data-act="view" data-id="${esc(t.id)}">見る</button>` : ''}</div>`;
+      };
+      return {
+        html: `<h1>他チームの記録</h1><p class="small muted">各チームの「非公開設定」に従って表示します。見ている間は記録を変更できません。</p>${list.map(row).join('') || '<div class="card muted small">ほかのチームはありません</div>'}`,
+        on: { view: async (el) => { await A.viewTeam(el.dataset.id); } },
+      };
+    },
+  };
+
+  // ---------- マイページ ----------
+  A.views.mypage = {
+    tab: 'mypage',
+    render() {
+      const m = M();
+      const t = A.myTeam();
+      const lead = A.isLeaderL() && t;
+      const pv = lead ? `<section class="lz-sec"><h2>${ic('lock')}非公開設定（${esc(t.name)}）</h2>
+        <div class="card"><p class="small muted">チェックを入れた項目は、他チームの会員には見えません。LUMOSの管理者は、設定にかかわらずすべて見られます。</p>
+        <form id="pvf">${A.PRIVACY_ITEMS.map(([k, l, d]) => `<label class="lz-check"><input type="checkbox" name="${k}" ${t[k] ? 'checked' : ''}><span><b>${esc(l)}</b><span class="small muted">${esc(d)}</span></span></label>`).join('')}
+        <p class="small muted">予定・出欠・チーム内の連絡は、設定にかかわらず他チームには見えません。</p>
+        <div class="actions"><button class="primary">保存する</button></div></form></div></section>` : t ? `<section class="lz-sec"><h2>${ic('lock')}非公開設定</h2><div class="card small">${A.PRIVACY_ITEMS.map(([k, l]) => `${esc(l)}：<b>${t[k] ? '非公開' : '公開'}</b>`).join('<br>')}<div class="muted">変更はチームの代表が行います。</div></div></section>` : '';
+      return {
+        html: `<h1>マイページ</h1>${memberCard(false)}
+        <section class="lz-sec"><h2>${ic('team')}会員の情報</h2><div class="card"><form id="mf">
+          <label>名前<input name="name" required maxlength="40" value="${esc(m.name || '')}"></label>
+          <label>誕生日（任意。誕生日クーポンに使います）<input type="date" name="birthday" value="${esc(m.birthday || '')}"></label>
+          <div class="small muted">メールアドレス：${esc(m.email || '')}<br>チーム・立場の変更は、LUMOSの管理者に依頼してください。</div>
+          <div class="actions"><button class="primary">保存する</button></div></form></div></section>
+        ${pv}
+        <section class="lz-sec"><h2>${ic('more')}そのほか</h2>
+          ${t ? `<a class="card link" href="#/team"><div class="title">チームの選手（名簿・背番号）</div></a>` : ''}
+          <a class="card link" href="#/shared"><div class="title">他チームの記録</div></a>
+          ${isStaff() ? `<a class="card link" href="#/store"><div class="title">店舗：クーポンの確認</div><div class="small muted">会員番号でクーポンを確認し、使用済みにする</div></a>` : ''}
+          ${isAdmin() ? `<a class="card link" href="#/admin"><div class="title">LUMOS 管理</div><div class="small muted">チーム・会員・クーポンの出し方・店舗</div></a>` : ''}
+          <button class="block" data-act="logout" style="margin-top:8px">ログアウト</button>
+        </section>`,
+        after: (root) => {
+          root.querySelector('#mf').onsubmit = async (e) => {
+            e.preventDefault();
+            const v = A.form(e.target);
+            try { const r = chk(await A.sb.from('members').update({ name: v.name, birthday: v.birthday || null }).eq('user_id', m.user_id).select().single()); A.L.member = r; A.me.name = r.name; A.toast('保存しました'); A.render(); } catch (x) { A.toast(x.message, true); }
+          };
+          const pvf = root.querySelector('#pvf');
+          if (pvf) pvf.onsubmit = async (e) => {
+            e.preventDefault();
+            try { await A.setTeamPrivacy(t.id, pvf.hide_scores.checked, pvf.hide_players.checked); A.toast('非公開設定を保存しました'); A.render(); } catch (x) { A.toast(x.message, true); }
+          };
+        },
+        on: { logout: async () => { if (!A.confirm('ログアウトしますか？')) return; await A.sb.auth.signOut(); A.L.member = null; A.me = null; A.renderLogin(); } },
+      };
+    },
+  };
+
+  // ---------- 店舗：クーポンの確認 ----------
+  A.views.store = {
+    tab: 'mypage',
+    render() {
+      if (!isStaff()) return '<div class="card">店舗スタッフのみ使えます。</div>';
+      const fixed = M().staff_store_id;
+      const st = A._storeSel || fixed || (A.L.stores[0] || {}).id;
+      return {
+        html: `<h1>店舗：クーポンの確認</h1>
+        <div class="card"><form id="sf">
+          <label>お店${fixed && !isAdmin() ? `<div class="lz-val">${esc(storeName(fixed))}</div><input type="hidden" name="store" value="${esc(fixed)}">` : `<select name="store">${A.L.stores.filter((s) => s.active).map((s) => A.opt(s.id, s.name, st)).join('')}</select>`}</label>
+          <label>会員番号<input name="no" inputmode="numeric" required placeholder="会員証の MEMBER No."></label>
+          <div class="actions"><button class="primary">確認する</button></div></form></div>
+        <div id="sres"></div>`,
+        after: (root) => {
+          const res = root.querySelector('#sres');
+          const show = async (no, store) => {
+            const mem = chk(await A.sb.rpc('find_member_by_no', { p_no: Number(no) }));
+            const m = (mem || [])[0];
+            if (!m) { res.innerHTML = '<div class="card st-no">その会員番号の会員は見つかりません</div>'; return; }
+            const cs = chk(await A.sb.from('coupons').select('*').eq('member_id', m.user_id).order('issued_at', { ascending: false })) || [];
+            const ok = cs.filter((c) => couponState(c) === 'ok');
+            res.innerHTML = `<div class="card"><div class="title">No.${String(m.member_no).padStart(4, '0')} ${esc(m.name)}</div><div class="small muted">${esc(m.team_name || '')}・${esc(POS_LABEL[m.position_type] || '')}</div></div>
+              <h2>使えるクーポン（${ok.length}枚）</h2>
+              ${ok.map((c) => { const here = !c.store_ids.length || c.store_ids.includes(store); return `<div class="lz-coupon"><div class="lz-coupon-b"><div class="lz-coupon-t">${esc(c.title)}</div><div class="lz-coupon-v">${esc(c.benefit)}</div><div class="small muted">確認コード ${esc(c.id.slice(0, 8).toUpperCase())}・${esc(c.reason || '')}${c.expires_at ? `・期限 ${fmtD(jstDate(c.expires_at))}` : ''}</div>${here ? '' : `<div class="small st-no">この店では使えません（${esc(storesText(c.store_ids))}）</div>`}</div>${here ? `<button class="primary sm" data-use="${esc(c.id)}">使用済みにする</button>` : ''}</div>`; }).join('') || '<div class="card muted small">使えるクーポンはありません</div>'}`;
+            res.querySelectorAll('[data-use]').forEach((b) => (b.onclick = async () => {
+              if (!A.confirm('このクーポンを使用済みにしますか？元に戻せません。')) return;
+              try { chk(await A.sb.rpc('use_coupon', { p_coupon_id: b.dataset.use, p_store_id: store })); A.toast('使用済みにしました'); await show(no, store); } catch (x) { A.toast(x.message, true); }
+            }));
+          };
+          root.querySelector('#sf').onsubmit = async (e) => {
+            e.preventDefault();
+            const v = A.form(e.target);
+            A._storeSel = v.store;
+            try { await show(v.no, v.store); } catch (x) { A.toast(x.message, true); }
+          };
+        },
+      };
+    },
+  };
+
+  // ---------- LUMOS 管理 ----------
+  A.views.admin = {
+    tab: 'mypage',
+    render() {
+      if (!isAdmin()) return '<div class="card">LUMOSの管理者のみ使えます。</div>';
+      return {
+        html: `<h1>LUMOS 管理</h1><div id="adm"><p class="muted">読み込み中…</p></div>`,
+        after: () => drawAdmin(),
+      };
+    },
+  };
+  async function drawAdmin() {
+    const box = document.getElementById('adm');
+    if (!box) return;
+    const [members, coupons, teams, stores] = await Promise.all([
+      A.sb.from('members').select('*').order('member_no'),
+      A.sb.from('coupons').select('*').order('issued_at', { ascending: false }).limit(100),
+      A.sb.from('teams').select('*').order('sort').order('name'),
+      A.sb.from('stores').select('*').order('sort'),
+    ]).then((r) => r.map(chk));
+    A.L.teams = teams || []; A.L.stores = stores || [];
+    const memName = (id) => ((members || []).find((m) => m.user_id === id) || {}).name || '';
+    const teamCount = (id) => (members || []).filter((m) => m.team_id === id).length;
+    box.innerHTML = `
+      ${A.fsec('チーム', `${A.L.teams.length}チーム`, `<button class="sm primary" data-a="team">チームを追加</button>
+        <table class="lz-t"><tr><th>チーム</th><th>会員</th><th>非公開</th><th></th></tr>${A.L.teams.map((t) => `<tr class="${t.active ? '' : 'muted'}"><td>${esc(t.name)}${t.active ? '' : '（停止）'}</td><td>${teamCount(t.id)}</td><td class="small">${t.hide_scores ? 'スコア' : ''}${t.hide_scores && t.hide_players ? '・' : ''}${t.hide_players ? '選手名' : ''}${!t.hide_scores && !t.hide_players ? 'なし' : ''}</td><td><button class="sm" data-a="team" data-id="${esc(t.id)}">編集</button> <button class="sm" data-a="view" data-id="${esc(t.id)}">記録</button></td></tr>`).join('')}</table>`, true)}
+      ${A.fsec('会員', `${(members || []).length}人`, `<table class="lz-t"><tr><th>No.</th><th>名前</th><th>チーム・立場</th><th></th></tr>${(members || []).map((m) => `<tr class="${m.status === 'active' ? '' : 'muted'}"><td>${m.member_no}</td><td>${esc(m.name)}<div class="small muted">${esc(m.email)}</div></td><td class="small">${esc(A.lteamName(m.team_id) || '—')}<br>${esc(POS_LABEL[m.position_type])}${m.is_team_leader ? '・代表' : ''}${m.is_admin ? '・管理者' : ''}${m.staff_store_id ? `・${esc(storeName(m.staff_store_id))}スタッフ` : ''}${m.status !== 'active' ? `・${m.status === 'pending' ? '承認待ち' : '停止'}` : ''}</td><td><button class="sm" data-a="member" data-id="${esc(m.user_id)}">編集</button></td></tr>`).join('')}</table>`)}
+      ${A.fsec('クーポンの出し方', `${A.X.rules.length}件`, `<button class="sm primary" data-a="rule">出し方を追加</button>
+        <table class="lz-t"><tr><th>名前・条件</th><th>受け取る人</th><th>内容</th><th></th></tr>${A.X.rules.map((r) => `<tr class="${r.active ? '' : 'muted'}"><td>${esc(r.name)}<div class="small muted">${esc((TRIG[r.trigger_kind] || [])[1] || r.trigger_kind)}${r.threshold ? `：${r.threshold}` : ''}${r.game_scope !== 'all' ? `・${r.game_scope === 'official' ? '公式戦のみ' : '練習試合のみ'}` : ''}${r.active ? '' : '・停止中'}</div></td><td class="small">${esc(r.trigger_kind === 'match_made' ? '両チームの選手' : RECIP[r.recipients])}</td><td class="small">${esc(r.benefit)}<div class="muted">${esc(storesText(r.store_ids))}${r.valid_days ? `・${r.valid_days}日` : '・期限なし'}</div></td><td><button class="sm" data-a="rule" data-id="${esc(r.id)}">編集</button></td></tr>`).join('')}</table>`)}
+      ${A.fsec('店舗', `${A.L.stores.length}店`, `<button class="sm primary" data-a="store">店舗を追加</button><table class="lz-t">${A.L.stores.map((s) => `<tr class="${s.active ? '' : 'muted'}"><td>${esc(s.name)}${s.active ? '' : '（停止）'}</td><td><button class="sm" data-a="store" data-id="${esc(s.id)}">編集</button></td></tr>`).join('')}</table>`)}
+      ${A.fsec('発行したクーポン（新しい100件）', `${(coupons || []).length}件`, `<table class="lz-t"><tr><th>発行日</th><th>会員</th><th>クーポン</th><th>状態</th></tr>${(coupons || []).map((c) => { const s = couponState(c); return `<tr><td class="small">${fmtD(jstDate(c.issued_at))}</td><td class="small">${esc(memName(c.member_id))}</td><td class="small">${esc(c.title)}<div class="muted">${esc(c.reason || '')}</div></td><td class="small">${{ ok: '未使用', used: `使用済み<br>${esc(storeName(c.used_store_id))}`, expired: '期限切れ', void: '取り消し' }[s]}${s === 'ok' ? `<br><button class="sm ghost" data-a="void" data-id="${esc(c.id)}">取り消す</button>` : ''}</td></tr>`; }).join('')}</table>`)}`;
+    box.querySelectorAll('[data-a]').forEach((b) => (b.onclick = () => adminAct(b.dataset.a, b.dataset.id, members || [])));
+  }
+  const checkStores = (sel) => `<div class="lz-checks">${A.L.stores.filter((s) => s.active).map((s) => `<label class="lz-check"><input type="checkbox" name="store_ids" data-multi="1" value="${esc(s.id)}" ${sel.includes(s.id) ? 'checked' : ''}>${esc(s.name)}</label>`).join('')}</div><div class="small muted">どれも選ばないと、系列店すべてで使えます。</div>`;
+  async function adminAct(a, id, members) {
+    const done = async (msg) => { A.closeSheet(); await A.loadMember(); await A.loadExtra(); A.toast(msg); drawAdmin(); };
+    const sheetForm = (html, onSave) => {
+      A.sheet(`<form id="af">${html}<div class="actions"><button class="primary">保存する</button></div></form>`);
+      document.getElementById('af').onsubmit = async (e) => { e.preventDefault(); try { await onSave(A.form(e.target)); } catch (x) { A.toast(x.message, true); } };
+    };
+    if (a === 'view') { await A.viewTeam(id); return; }
+    if (a === 'void') { if (!A.confirm('このクーポンを取り消しますか？')) return; chk(await A.sb.rpc('void_coupon', { p_coupon_id: id })); A.toast('取り消しました'); drawAdmin(); return; }
+    if (a === 'team') {
+      const t = A.L.teams.find((x) => x.id === id) || { active: true, hide_scores: true, hide_players: true, sort: 0 };
+      sheetForm(`<h2>${id ? 'チームの編集' : 'チームの追加'}</h2>
+        <label>チーム名<input name="name" required value="${esc(t.name || '')}"></label>
+        <label>略称<input name="short_name" value="${esc(t.short_name || '')}"></label>
+        <label>並び順<input name="sort" type="number" value="${esc(t.sort || 0)}"></label>
+        <label>メモ<input name="note" value="${esc(t.note || '')}"></label>
+        <label class="lz-check"><input type="checkbox" name="active" ${t.active ? 'checked' : ''}>利用中（外すと会員登録のチーム一覧に出ません）</label>
+        <h3>非公開設定</h3>${A.PRIVACY_ITEMS.map(([k, l, d]) => `<label class="lz-check"><input type="checkbox" name="${k}" ${t[k] ? 'checked' : ''}><span><b>${esc(l)}</b><span class="small muted">${esc(d)}</span></span></label>`).join('')}`,
+      async (v) => {
+        const row = { name: v.name, short_name: v.short_name, sort: Number(v.sort) || 0, note: v.note, active: v.active === '1', hide_scores: v.hide_scores === '1', hide_players: v.hide_players === '1' };
+        chk(id ? await A.sb.from('teams').update(row).eq('id', id) : await A.sb.from('teams').insert(row));
+        await done('保存しました');
+      });
+    }
+    if (a === 'member') {
+      const m = members.find((x) => x.user_id === id);
+      sheetForm(`<h2>会員の編集</h2><div class="card"><b>No.${m.member_no} ${esc(m.name)}</b><div class="small muted">${esc(m.email)}</div></div>
+        <label>名前<input name="name" required value="${esc(m.name)}"></label>
+        <label>チーム<select name="team_id">${A.opt('', '（なし）', m.team_id || '')}${A.L.teams.map((t) => A.opt(t.id, t.name, m.team_id || '')).join('')}</select></label>
+        <label>立場<select name="position_type">${Object.entries(POS_LABEL).map(([v, l]) => A.opt(v, l, m.position_type)).join('')}</select></label>
+        <label class="lz-check"><input type="checkbox" name="is_team_leader" ${m.is_team_leader ? 'checked' : ''}>チームの代表（スコアの確定、クーポンの発行、非公開設定）</label>
+        <label>店舗スタッフ<select name="staff_store_id">${A.opt('', '（スタッフではない）', m.staff_store_id || '')}${A.L.stores.map((s) => A.opt(s.id, s.name, m.staff_store_id || '')).join('')}</select></label>
+        <label>状態<select name="status">${[['active', '利用中'], ['pending', '承認待ち'], ['stopped', '停止']].map(([v, l]) => A.opt(v, l, m.status)).join('')}</select></label>
+        <label class="lz-check"><input type="checkbox" name="is_admin" ${m.is_admin ? 'checked' : ''} ${m.user_id === M().user_id ? 'disabled' : ''}>LUMOSの管理者</label>`,
+      async (v) => {
+        const row = { name: v.name, team_id: v.team_id || null, position_type: v.position_type, is_team_leader: v.is_team_leader === '1', staff_store_id: v.staff_store_id || null, status: v.status };
+        if (m.user_id !== M().user_id) row.is_admin = v.is_admin === '1';
+        chk(await A.sb.from('members').update(row).eq('user_id', id));
+        await done('保存しました');
+      });
+    }
+    if (a === 'rule') {
+      const r = A.X.rules.find((x) => x.id === id) || { recipients: 'played', game_scope: 'all', active: true, store_ids: [], trigger_kind: 'win', sort: 0 };
+      sheetForm(`<h2>${id ? 'クーポンの出し方の編集' : 'クーポンの出し方の追加'}</h2>
+        <label>クーポンの名前<input name="name" required value="${esc(r.name || '')}" placeholder="例：勝利クーポン"></label>
+        <label>条件<select name="trigger_kind">${TRIGGERS.map(([v, l]) => A.opt(v, l, r.trigger_kind)).join('')}</select></label>
+        <label>条件の数（○点・○本など。不要なら空欄）<input name="threshold" type="number" min="1" value="${esc(r.threshold || '')}"></label>
+        <label>受け取る人（チームの結果のとき）<select name="recipients">${Object.entries(RECIP).filter(([v]) => v !== 'achiever').map(([v, l]) => A.opt(v, l, r.recipients)).join('')}</select></label>
+        <div class="small muted">個人の成績の条件は達成した本人に、練習試合の成立は両チームの選手に届きます。</div>
+        <label>クーポンの内容<input name="benefit" required value="${esc(r.benefit || '')}" placeholder="例：ドリンク1杯無料"></label>
+        <label>有効期限（発行から何日。空欄なら期限なし）<input name="valid_days" type="number" min="1" value="${esc(r.valid_days || '')}"></label>
+        <label>対象の試合<select name="game_scope">${[['all', 'すべての試合'], ['official', '公式戦・大会のみ'], ['practice', '練習試合・オープン戦のみ']].map(([v, l]) => A.opt(v, l, r.game_scope)).join('')}</select></label>
+        <h3>使える店</h3>${checkStores(r.store_ids || [])}
+        <label>並び順<input name="sort" type="number" value="${esc(r.sort || 0)}"></label>
+        <label class="lz-check"><input type="checkbox" name="active" ${r.active ? 'checked' : ''}>この出し方を使う</label>`,
+      async (v) => {
+        const kind = (TRIG[v.trigger_kind] || [])[2];
+        const row = { name: v.name, trigger_kind: v.trigger_kind, threshold: v.threshold ? Number(v.threshold) : null, recipients: kind === 'personal' ? 'achiever' : v.recipients, benefit: v.benefit, valid_days: v.valid_days ? Number(v.valid_days) : null, game_scope: v.game_scope, store_ids: v.store_ids || [], sort: Number(v.sort) || 0, active: v.active === '1' };
+        chk(id ? await A.sb.from('coupon_rules').update(row).eq('id', id) : await A.sb.from('coupon_rules').insert(row));
+        await done('保存しました');
+      });
+    }
+    if (a === 'store') {
+      const s = A.L.stores.find((x) => x.id === id) || { active: true, sort: 0 };
+      sheetForm(`<h2>${id ? '店舗の編集' : '店舗の追加'}</h2>
+        <label>店名<input name="name" required value="${esc(s.name || '')}"></label>
+        <label>並び順<input name="sort" type="number" value="${esc(s.sort || 0)}"></label>
+        <label class="lz-check"><input type="checkbox" name="active" ${s.active ? 'checked' : ''}>利用中</label>`,
+      async (v) => {
+        const row = { name: v.name, sort: Number(v.sort) || 0, active: v.active === '1' };
+        chk(id ? await A.sb.from('stores').update(row).eq('id', id) : await A.sb.from('stores').insert(row));
+        await done('保存しました');
+      });
+    }
+  }
+
+  // ---------- 画面の共通部分 ----------
+  // 他チームの記録を見ているときの帯、上のバーの表示
+  const render0 = A.render;
+  A.render = () => {
+    render0();
+    if (!A.me) return;
+    const who = document.getElementById('who');
+    if (who) who.textContent = `${M().name || ''}${M().is_admin ? '（管理者）' : M().is_team_leader ? '（代表）' : M().position_type === 'supporter' ? '（応援者）' : ''}`;
+    const b = document.getElementById('banner');
+    if (A.viewingOther()) {
+      b.innerHTML = `<span>${esc(A.lteamName(A.L.viewTeam))} の記録を表示中（見るだけ）</span> <button class="sm" id="backOwn">自チームに戻る</button>`;
+      b.hidden = false;
+      document.getElementById('backOwn').onclick = () => A.viewTeam(null);
+    } else if (b && b.querySelector('#backOwn')) b.hidden = true;
+  };
+  // 他チームを見ているときは、試合の画面以外へ移ったら自チームに戻す
+  window.addEventListener('hashchange', () => {
+    if (!A.viewingOther()) return;
+    const n = A.route().name;
+    if (!['games', 'game', 'gamelog', 'stats', 'pstats', 'analysis', 'report', 'team', 'player', 'tournaments', 'tournament'].includes(n)) A.viewTeam(null);
+  });
+
+  // 試合の詳細：確定した試合で、まだクーポンを出していないときに発行できるボタン
+  const gameView = A.views.game;
+  if (gameView) {
+    const r0 = gameView.render;
+    gameView.render = (r) => {
+      const out = r0(r);
+      const g = A.G[r.args[0]];
+      if (!g || A.viewingOther() || !A.isLeaderL() || g.locked !== '1') return out;
+      const html = typeof out === 'string' ? out : out.html;
+      const extra = `<div class="card lz-row"><div class="small">この試合の結果で、クーポンの条件に合った会員にクーポンを発行します（同じ人に二重には出ません）。</div><button class="sm primary" data-act="lzIssue">クーポンを発行</button></div>`;
+      const on = { ...((out && out.on) || {}), lzIssue: async () => { const n = await A.issueCoupons(g.id); if (!n) A.toast('新しく発行するクーポンはありませんでした'); await A.loadExtra(); } };
+      return typeof out === 'string' ? { html: html + extra, on } : { ...out, html: html + extra, on };
+    };
+  }
+})();

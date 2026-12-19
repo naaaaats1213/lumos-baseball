@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f7a3a">
+  <meta name="description" content="大分県の社会人野球チームの会員アプリ。スコア記録・試合結果のクーポン・練習試合の募集・グラウンド">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="LUMOS">
+  <meta name="application-name" content="LUMOS">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>LUMOS</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" sizes="180x180">
+  <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="css/lumos.css">
+</head>
+<body>
+  <header class="topbar">
+    <a href="#/home" class="brand lz-brand"><svg viewBox="0 0 200 50" width="104" height="26" aria-label="LUMOS"><text x="4" y="40" font-size="42" font-weight="900" font-style="italic" fill="#fff" stroke="#0e4a22" stroke-width="6" paint-order="stroke" font-family="Arial Black, Hiragino Sans, sans-serif">LUMOS</text></svg></a>
+    <div id="sync" class="sync" title="同期状態"></div>
+    <a href="#/mypage" id="who" class="who"></a>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+  <main id="app" class="app"><p class="muted center pad">読み込み中…</p></main>
+  <nav class="tabbar" id="tabbar">
+    <a href="#/home" data-tab="home"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/></svg>ホーム</a>
+    <a href="#/games" data-tab="games"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 4.5c2.5 3 2.5 12 0 15M16 4.5c-2.5 3-2.5 12 0 15"/></svg>試合</a>
+    <a href="#/coupons" data-tab="coupons"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h18v3a2 2 0 0 0 0 4v3H3v-3a2 2 0 0 0 0-4z"/><path d="M14 7v10" stroke-dasharray="2 2"/></svg>クーポン</a>
+    <a href="#/places" data-tab="places"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>場所</a>
+    <a href="#/mypage" data-tab="mypage"><svg class="ti" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4.5-6 8-6s7 2 8 6"/></svg>マイページ</a>
+  </nav>
+  <div id="toast" class="toast" hidden></div>
+  <div id="sheet" class="sheet" hidden><div class="sheet-wrap"><div class="sheet-top"><button type="button" class="shback" data-act="shBack" aria-label="ひとつ前の画面に戻る"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>戻る</button></div><div class="sheet-body" id="sheet-body"></div></div></div>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.47.10/dist/umd/supabase.min.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/engine.js"></script>
+  <script src="js/core.js"></script>
+  <script src="js/sb.js"></script>
+  <script src="js/v-home.js"></script>
+  <script src="js/v-schedule.js"></script>
+  <script src="js/v-game.js"></script>
+  <script src="js/v-score.js"></script>
+  <script src="js/v-team.js"></script>
+  <script src="js/v-official.js"></script>
+  <script src="js/xlsx-lite.js"></script>
+  <script src="js/v-report.js"></script>
+  <script src="js/lumos.js"></script>
+  <script>App.start();</script>
+</body>
+</html>
