@@ -55,7 +55,7 @@
         const s = A.gameLine(g);
         if (s.res === '勝') w++; else if (s.res === '負') l++; else if (s.res === '分') d++;
         return `<a class="card link${/^(公式戦|大会)/.test(g.category || '') ? ' gofficial' : ''}" href="#/game/${esc(g.id)}"><div class="row"><span class="small muted">${esc(A.fmtDate(g.date, true))} ${esc(g.category || '')}${g.tournament ? '・' + esc(g.tournament) : ''}</span><span class="sp"></span>
-          ${s.res ? `<span class="badge ${s.res === '勝' ? 's-confirmed' : s.res === '負' ? 's-cancelled' : ''}">${g.end_reason ? esc(g.end_reason) + ' ' : ''}${s.res}</span>` : `<span class="badge s-tentative">${g.status === 'scheduled' ? '予定' : '記録中'}</span>`}</div>
+          ${s.res ? `<span class="badge ${s.res === '勝' ? 's-confirmed' : s.res === '負' ? 's-cancelled' : ''}">${g.end_reason ? esc(g.end_reason) + ' ' : ''}${s.res}</span>` : (g.status === 'live' ? '<span class="lz-livetag"><i aria-hidden="true"></i>LIVE中</span>' : `<span class="badge s-tentative">${g.status === 'scheduled' ? '予定' : '記録中'}</span>`)}</div>
           <div class="row" style="align-items:center;gap:8px"><div class="title" style="flex:1;min-width:0">vs ${esc(A.teamName(g.opp_team_id))} <span class="score">${s.our} - ${s.opp}</span></div>${h2hHtml(g.opp_team_id)}</div>
           ${A.progressHtml(g, s)}
           <div class="row small muted" style="gap:6px">${esc(g.ballpark || '')}${g.side_unknown === '1' ? '' : `　${g.our_side === 'top' ? '先攻' : '後攻'}`}<span class="sp"></span>${A.recBadges(g)}</div></a>`;

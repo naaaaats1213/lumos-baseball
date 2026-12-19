@@ -314,7 +314,8 @@ begin
   new.updated_at := now();
   new.updated_by := auth.uid();
   if tg_op = 'INSERT' then new.created_by := auth.uid(); end if;
-  if new.game_id is not null and not me_is_leader() then
+  -- SQL Editor（アプリの外。ログインした会員がいない）からの修正は止めない
+  if new.game_id is not null and auth.uid() is not null and not me_is_leader() then
     select (data->>'locked') = '1' into locked from team_records
       where id = new.game_id and tbl = 'games' and deleted_at is null;
     if coalesce(locked, false) then
@@ -563,6 +564,68 @@ grant usage, select on all sequences in schema public to authenticated;
 revoke all on all tables in schema public from anon;
 
 -- ============================================================
+-- 10e. 試合を見る（LIVE・共有URL）
+--      p_game_id：アプリの中から見るとき（自チーム・管理者・スコアを公開しているチーム）
+--      p_token：共有URLから見るとき（ログイン不要。試合か試合の予定に付けた share の値）
+--      選手名を非公開にしているチームは、自チームと管理者以外には名前を出さない
+-- ============================================================
+create or replace function game_view(p_game_id text default null, p_token text default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare g team_records; ev team_records; tm teams; redact boolean; ok boolean; gid text;
+begin
+  if nullif(p_token, '') is not null then
+    if length(p_token) < 16 then raise exception '共有URLが正しくありません'; end if;
+    select * into g from team_records where tbl = 'games' and data->>'share' = p_token and deleted_at is null limit 1;
+    if g.id is null then
+      select * into ev from team_records where tbl = 'events' and data->>'share' = p_token and deleted_at is null limit 1;
+      if ev.id is null then raise exception 'この共有URLは使えません（共有が止められたか、URLが違います）'; end if;
+      gid := nullif(ev.data->>'game_id', '');
+      if gid is not null then select * into g from team_records where id = gid and tbl = 'games' and deleted_at is null; end if;
+      if g.id is null then select * into g from team_records where tbl = 'games' and team_id = ev.team_id and data->>'event_id' = ev.id and deleted_at is null limit 1; end if;
+    end if;
+    ok := true;
+  else
+    select * into g from team_records where id = p_game_id and tbl = 'games' and deleted_at is null;
+    if g.id is null then raise exception '試合が見つかりません'; end if;
+    select * into tm from teams where id = g.team_id;
+    ok := me_is_admin() or coalesce(me_team() = g.team_id, false) or (me_active() and not tm.hide_scores);
+    if not ok then raise exception 'このチームは試合のスコアを公開していません'; end if;
+  end if;
+  if ev.id is null and g.id is not null and nullif(g.data->>'event_id', '') is not null then
+    select * into ev from team_records where id = g.data->>'event_id' and tbl = 'events' and deleted_at is null;
+  end if;
+  select * into tm from teams where id = coalesce(g.team_id, ev.team_id);
+  redact := tm.hide_players and not (me_is_admin() or coalesce(me_team() = tm.id, false));
+  return jsonb_build_object(
+    'team_id', tm.id, 'team_name', tm.name, 'redact', redact,
+    -- 予定は、日時・場所・相手などの項目だけを出す（チーム内のメモ・担当者などは出さない）
+    'event', case when ev.id is null then null else (select coalesce(jsonb_object_agg(k, ev.data->k), '{}'::jsonb) from unnest(array['type','title','date','start_time','end_time','meet_time','place','place_url','opponent_team_id','opponent_name','status','status_note']) k where ev.data ? k) || jsonb_build_object('id', ev.id) end,
+    'game', case when g.id is null then null else (g.data - 'share' - 'note' - 'video_notes' - 'video_url' - 'video_start' - 'video_sync') || jsonb_build_object('id', g.id, 'updated_at', g.updated_at) end,
+    'teams', coalesce((select jsonb_object_agg(r.id, r.data->>'name') from team_records r where r.team_id = tm.id and r.tbl = 'teams' and r.deleted_at is null), '{}'::jsonb),
+    'entries', coalesce((select jsonb_agg(case when redact then r.data - 'name_snapshot' - 'number_snapshot' else r.data end || jsonb_build_object('id', r.id))
+      from team_records r where g.id is not null and r.game_id = g.id and r.tbl = 'lineup_entries' and r.deleted_at is null), '[]'::jsonb),
+    'plays', coalesce((select jsonb_agg(r.data || jsonb_build_object('id', r.id) order by (r.data->>'seq')::numeric)
+      from team_records r where g.id is not null and r.game_id = g.id and r.tbl = 'plays' and r.deleted_at is null), '[]'::jsonb),
+    'players', case when redact then '{}'::jsonb else coalesce((select jsonb_object_agg(r.id, r.data->>'name') from team_records r
+      where r.team_id = tm.id and r.tbl = 'players' and r.deleted_at is null), '{}'::jsonb) end,
+    'updated_at', (select max(r.updated_at) from team_records r where g.id is not null and (r.game_id = g.id or r.id = g.id))
+  );
+end $$;
+
+-- いま LIVE 中の試合（見られるチームのものだけ）
+create or replace function live_now() returns table (game_id text, team_id uuid, team_name text, opp_name text, date text, start_time text, ballpark text)
+language sql stable security definer set search_path = public as $$
+  select g.id, g.team_id, tm.name,
+    coalesce((select o.data->>'name' from team_records o where o.id = g.data->>'opp_team_id' and o.team_id = g.team_id and o.tbl = 'teams'), ''),
+    g.data->>'date', g.data->>'start_time', g.data->>'ballpark'
+  from team_records g join teams tm on tm.id = g.team_id
+  where g.tbl = 'games' and g.deleted_at is null and g.data->>'status' = 'live'
+    and (g.data->>'date') between to_char((now() at time zone 'Asia/Tokyo')::date - 1, 'YYYY-MM-DD') and to_char((now() at time zone 'Asia/Tokyo')::date + 1, 'YYYY-MM-DD')
+    and me_active() and (me_is_admin() or g.team_id = me_team() or not tm.hide_scores)
+  order by g.data->>'start_time'
+$$;
+
+-- ============================================================
 -- 10d. 関数を呼べる人を絞る（ログインしていない人は呼べない。トリガー用の関数は外から呼べない）
 -- ============================================================
 do $$
@@ -572,13 +635,16 @@ begin
     'me_team()', 'me_is_admin()', 'me_is_leader()', 'me_staff_store()', 'me_can_write_team(uuid)', 'me_active()',
     'team_record_visible(uuid, text)', 'team_shared_records(uuid)', 'set_team_privacy(uuid, boolean, boolean)',
     'issue_game_coupons(text, jsonb)', 'issue_match_coupons(uuid)', 'use_coupon(uuid, uuid)', 'void_coupon(uuid)',
-    'find_member_by_no(integer)', 'apply_batch(uuid, jsonb)'] loop
+    'find_member_by_no(integer)', 'apply_batch(uuid, jsonb)', 'live_now()'] loop
     execute format('revoke all on function public.%s from public, anon', f);
     execute format('grant execute on function public.%s to authenticated', f);
   end loop;
   foreach f in array array['members_guard()', 'members_insert_guard()', 'team_records_guard()'] loop
     execute format('revoke all on function public.%s from public, anon, authenticated', f);
   end loop;
+  -- 共有URLはログインなしで開くため、game_view だけは anon も呼べる（中で共有の値か権限を確かめる）
+  revoke all on function public.game_view(text, text) from public;
+  grant execute on function public.game_view(text, text) to anon, authenticated;
 end $$;
 
 -- ============================================================

@@ -52,7 +52,7 @@
   A.lumosMark = (size = 28) => `<svg viewBox="0 0 180 180" width="${size}" height="${size}" aria-hidden="true"><rect width="180" height="180" rx="40" fill="#1f7a3a"/><circle cx="90" cy="78" r="46" fill="#fff"/><path d="M62 44 q14 34 0 68 M118 44 q-14 34 0 68" fill="none" stroke="#d62828" stroke-width="3" stroke-dasharray="5 4"/><text x="90" y="100" text-anchor="middle" font-size="62" font-weight="900" font-style="italic" fill="#1f7a3a" stroke="#fff" stroke-width="6" paint-order="stroke" font-family="'Arial Black','Hiragino Sans',sans-serif">L</text><text x="90" y="158" text-anchor="middle" font-size="30" font-weight="900" font-style="italic" fill="#fff" stroke="#0e4a22" stroke-width="6" paint-order="stroke" font-family="'Arial Black','Hiragino Sans',sans-serif">LUMOS</text></svg>`;
 
   // ---------- LUMOS 側のデータ（クーポン・練習試合・グラウンド） ----------
-  A.X = { coupons: [], rules: [], posts: [], applies: [], grounds: [], slots: [] };
+  A.X = { coupons: [], rules: [], posts: [], applies: [], grounds: [], slots: [], live: [] };
   A.loadExtra = async () => {
     if (!A.L.member) return;
     const from = A.addDays(A.today(), -30);
@@ -63,9 +63,10 @@
       A.sb.from('match_applies').select('*').order('created_at'),
       A.sb.from('grounds').select('*').order('name'),
       A.sb.from('ground_slots').select('*').gte('date', A.today()).order('date'),
+      A.sb.rpc('live_now'),
     ]);
-    const [coupons, rules, posts, applies, grounds, slots] = q.map(chk);
-    Object.assign(A.X, { coupons: coupons || [], rules: rules || [], posts: posts || [], applies: applies || [], grounds: grounds || [], slots: slots || [] });
+    const [coupons, rules, posts, applies, grounds, slots, live] = q.map((r) => { try { return chk(r); } catch (e) { return []; } });
+    Object.assign(A.X, { coupons: coupons || [], rules: rules || [], posts: posts || [], applies: applies || [], grounds: grounds || [], slots: slots || [], live: live || [] });
   };
   const load0 = A.load;
   A.load = async () => {
@@ -408,6 +409,8 @@
       const gname = (id) => (A.X.grounds.find((g) => g.id === id) || {}).name || '';
       return {
         html: `
+        ${A.X.live.length ? `<section class="lz-sec"><h2><span class="lz-livetag"><i aria-hidden="true"></i>LIVE中</span>いま行われている試合</h2>
+          ${A.X.live.map((g) => `<a class="card link lz-row" href="#/live/${esc(g.game_id)}"><div><div class="title">${esc(g.team_name)} vs ${esc(g.opp_name || '相手チーム')}</div><div class="small muted">${esc(g.ballpark || '')}${g.start_time ? ` ${esc(g.start_time)}〜` : ''}</div></div><span class="btn sm primary">見る</span></a>`).join('')}</section>` : ''}
         ${memberCard(false)}
         <section class="lz-sec"><h2>${ic('trophy')}試合結果のクーポン<a class="lz-more" href="#/coupons">すべて</a></h2>
           ${cs.length ? cs.slice(0, 2).map((c) => couponCard(c)).join('') : '<div class="card muted small">使えるクーポンはありません。試合結果を確定すると、条件に合った人にクーポンが届きます。</div>'}
@@ -843,7 +846,7 @@
   window.addEventListener('hashchange', () => {
     if (!A.viewingOther()) return;
     const n = A.route().name;
-    if (!['games', 'game', 'gamelog', 'stats', 'pstats', 'analysis', 'report', 'team', 'player', 'tournaments', 'tournament'].includes(n)) A.viewTeam(null);
+    if (!['games', 'game', 'gamelog', 'stats', 'pstats', 'analysis', 'report', 'team', 'player', 'tournaments', 'tournament', 'live'].includes(n)) A.viewTeam(null);
   });
 
   // 試合の詳細：確定した試合で、まだクーポンを出していないときに発行できるボタン
@@ -853,10 +856,28 @@
     gameView.render = (r) => {
       const out = r0(r);
       const g = A.G[r.args[0]];
-      if (!g || A.viewingOther() || !A.isLeaderL() || g.locked !== '1') return out;
+      if (!g) return out;
       const html = typeof out === 'string' ? out : out.html;
-      const extra = `<div class="card lz-row"><div class="small">この試合の結果で、クーポンの条件に合った会員にクーポンを発行します（同じ人に二重には出ません）。</div><button class="sm primary" data-act="lzIssue">クーポンを発行</button></div>`;
-      const on = { ...((out && out.on) || {}), lzIssue: async () => { const n = await A.issueCoupons(g.id); if (!n) A.toast('新しく発行するクーポンはありませんでした'); await A.loadExtra(); } };
+      const live = g.status === 'live' ? '<span class="lz-livetag"><i aria-hidden="true"></i>LIVE中</span>' : '';
+      let extra = `<div class="card lz-row"><div>${live}<span class="small">試合の経過を、一球速報のような画面で見られます。</span></div><span><a class="btn sm${g.status === 'live' ? ' primary' : ''}" href="#/live/${esc(g.id)}">LIVEで見る</a>${A.canWriteTeam() && !A.viewingOther() ? ` <button class="sm" data-act="lzShare">共有URL</button>` : ''}</span></div>`;
+      if (!A.viewingOther() && A.isLeaderL() && g.locked === '1') extra += `<div class="card lz-row"><div class="small">この試合の結果で、クーポンの条件に合った会員にクーポンを発行します（同じ人に二重には出ません）。</div><button class="sm primary" data-act="lzIssue">クーポンを発行</button></div>`;
+      const on = { ...((out && out.on) || {}), lzShare: () => A.shareRecord('games', g.id), lzIssue: async () => { const n = await A.issueCoupons(g.id); if (!n) A.toast('新しく発行するクーポンはありませんでした'); await A.loadExtra(); } };
+      return typeof out === 'string' ? { html: html + extra, on } : { ...out, html: html + extra, on };
+    };
+  }
+
+  // 試合の予定の詳細：共有URLのボタン（公式戦・オープン戦）
+  const evView = A.views.event;
+  if (evView) {
+    const e0 = evView.render;
+    evView.render = (r) => {
+      const out = e0(r);
+      const e = A.E[r.args[0]];
+      if (!e || !A.isGameType(e.type) || A.viewingOther() || !A.canWriteTeam()) return out;
+      const html = typeof out === 'string' ? out : out.html;
+      const g = e.game_id && A.G[e.game_id];
+      const extra = `<div class="card lz-row"><div class="small">この試合の予定をURLで共有できます。ログインしなくても、試合前は予定、試合中はLIVE、試合後は結果が見られます。</div><span>${g ? `<a class="btn sm" href="#/live/${esc(g.id)}">LIVE</a> ` : ''}<button class="sm primary" data-act="lzShareEv">共有URL</button></span></div>`;
+      const on = { ...((out && out.on) || {}), lzShareEv: () => A.shareRecord('events', e.id) };
       return typeof out === 'string' ? { html: html + extra, on } : { ...out, html: html + extra, on };
     };
   }
