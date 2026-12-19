@@ -175,3 +175,11 @@ body.lz-shared .topbar .who, body.lz-shared .lz-devbtn, body.lz-shared .lz-store
 .lz-howto { background: var(--chip); border-radius: 8px; padding: 8px 10px; margin: 6px 0; line-height: 1.8; }
 .lz-howto code { overflow-wrap: anywhere; }
 .lz-note { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: #fff4d6; color: #5a3b00; }
+
+/* デモ（GitHub Pages）の帯 */
+.lz-demo{position:sticky;top:0;z-index:60;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:6px 12px;background:#fff6cc;border-bottom:2px solid #111;color:#111;font-size:13px;line-height:1.4}
+.lz-demo-tag{background:#111;color:#fff6cc;font-weight:800;padding:1px 8px;border-radius:4px}
+.lz-demo-who{font-weight:700}
+.lz-demo-sw{display:flex;gap:6px;margin-left:auto}
+.lz-demo-sw a{padding:3px 8px;border:1px solid #111;border-radius:6px;color:#111;text-decoration:none;background:#fff;font-weight:700}
+.lz-demo-sw a.on{background:#111;color:#fff}
