@@ -536,6 +536,16 @@ end $$;
 grant execute on function apply_batch(uuid, jsonb) to authenticated;
 
 -- ============================================================
+-- 10c. Data API からの利用を許可する（「Grant API access to new tables automatically」を外していても動くように）
+--      ログインした会員（authenticated）だけに許可し、ログインしていない人（anon）には何も許可しない。
+--      実際に読める・書ける行は、上の RLS で絞っている
+-- ============================================================
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+grant usage, select on all sequences in schema public to authenticated;
+revoke all on all tables in schema public from anon;
+
+-- ============================================================
 -- 11. 初期データ（系列店）。すでにあれば追加しない
 -- ============================================================
 insert into stores (name, sort)
