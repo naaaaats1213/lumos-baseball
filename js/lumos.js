@@ -69,11 +69,12 @@
         <div class="card">
           <form id="lf1">
             <label>メールアドレス<input type="email" name="email" autocomplete="email" required placeholder="例：name@example.com"></label>
-            <button class="primary block" style="margin-top:10px">ログイン用のコードを送る</button>
+            <button class="primary block" style="margin-top:10px">ログイン用のメールを送る</button>
           </form>
           <form id="lf2" hidden>
-            <p class="small"><b id="sentTo"></b> にコードを送りました。メールに書かれた数字を入力してください。</p>
-            <label>コード<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="10" placeholder="数字"></label>
+            <p class="small"><b id="sentTo"></b> にメールを送りました。メールの<b>リンクを押す</b>か、メールに書かれた<b>数字（コード）</b>を下に入力してください。</p>
+            <p class="small muted">リンクは、このアプリを開いているのと同じブラウザで開いてください。</p>
+            <label>コード（メールに数字が書かれているとき）<input name="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="10" placeholder="数字"></label>
             <button class="primary block" style="margin-top:10px">ログイン</button>
             <button type="button" class="ghost block" id="lback" style="margin-top:6px">メールアドレスを入れ直す</button>
           </form>
@@ -89,7 +90,7 @@
       email = f1.email.value.trim();
       const b = f1.querySelector('button'); b.disabled = true;
       try {
-        chk(await A.sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } }));
+        chk(await A.sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname } }));
         f1.hidden = true; f2.hidden = false; document.getElementById('sentTo').textContent = email; f2.code.focus();
       } catch (x) { err.textContent = x.message; } finally { b.disabled = false; }
     };

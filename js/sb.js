@@ -15,7 +15,7 @@
 
   // ---------- 接続 ----------
   const cfg = window.LUMOS_CONFIG || {};
-  A.sb = window.__SB_MOCK__ || (window.supabase && cfg.url && cfg.key ? window.supabase.createClient(cfg.url, cfg.key, { auth: { persistSession: true, autoRefreshToken: true } }) : null);
+  A.sb = window.__SB_MOCK__ || (window.supabase && cfg.url && cfg.key ? window.supabase.createClient(cfg.url, cfg.key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'pkce' } }) : null);
   // LUMOS の情報：ログイン中の人、会員、チーム、店舗
   A.L = { user: null, member: null, teams: [], stores: [], viewTeam: null, memberNames: {} };
 
@@ -57,6 +57,8 @@
   // ---------- ログイン中の人と会員 ----------
   A.loadMember = async () => {
     const { data } = await A.sb.auth.getSession();
+    // メールのリンクから戻ってきたとき：アドレスに付いたログイン用の文字を消す
+    if (/[?&](code|error)=/.test(location.search)) history.replaceState(null, '', location.pathname + location.hash);
     A.L.user = data && data.session ? data.session.user : null;
     if (!A.L.user) { A.L.member = null; return null; }
     const [mem, teams, stores] = await Promise.all([
