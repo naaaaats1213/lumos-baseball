@@ -72,6 +72,7 @@
     ]);
     const [coupons, rules, posts, applies, grounds, slots, live] = q.map((r) => { try { return chk(r); } catch (e) { return []; } });
     Object.assign(A.X, { coupons: coupons || [], rules: rules || [], posts: posts || [], applies: applies || [], grounds: grounds || [], slots: slots || [], live: live || [] });
+    if (A.loadCheer) { try { await A.loadCheer(); } catch (e) { /* noop */ } }
     A.X.devNew = 0;
     if (A.L.member.is_developer) { try { A.X.devNew = (chk(await A.sb.from('sender_requests').select('id').eq('status', 'new')) || []).length; } catch (e) { /* noop */ } }
   };
@@ -633,6 +634,7 @@
         ${A.X.live.length ? `<section class="lz-sec"><h2><span class="lz-livetag"><i aria-hidden="true"></i>LIVE中</span>いま行われている試合</h2>
           ${A.X.live.map((g) => `<a class="card link lz-row" href="#/live/${esc(g.game_id)}"><div><div class="title">${esc(g.team_name)} vs ${esc(g.opp_name || '相手チーム')}</div><div class="small muted">${esc(g.ballpark || '')}${g.start_time ? ` ${esc(g.start_time)}〜` : ''}</div></div><span class="btn sm primary">見る</span></a>`).join('')}</section>` : ''}
         ${memberCard(false)}
+        ${A.cheerHome ? A.cheerHome() : ''}
         <section class="lz-sec"><h2>${ic('trophy')}試合結果のクーポン<a class="lz-more" href="#/coupons">すべて</a></h2>
           ${cs.length ? cs.slice(0, 2).map((c) => couponCard(c)).join('') : '<div class="card muted small">使えるクーポンはありません。試合結果を確定すると、条件に合った人にクーポンが届きます。</div>'}
           ${cs.length > 2 ? `<div class="small muted">ほか ${cs.length - 2} 枚</div>` : ''}
@@ -846,6 +848,7 @@
         ${pv}
         <section class="lz-sec"><h2>${ic('more')}そのほか</h2>
           ${t ? `<a class="card link" href="#/team"><div class="title">チームの選手（名簿・背番号）</div></a>` : ''}
+          <a class="card link" href="#/cheers"><div class="title">届いた応援・応援pt</div><div class="small muted">ptの残高と期限、ptの動き</div></a>
           <a class="card link" href="#/shared"><div class="title">他チームの記録</div></a>
           ${isStaff() ? `<a class="card link" href="#/store"><div class="title">店舗：クーポンの確認</div><div class="small muted">会員番号でクーポンを確認し、使用済みにする</div></a>` : ''}
           ${isAdmin() ? `<a class="card link" href="#/admin"><div class="title">LUMOS 管理</div><div class="small muted">チーム・会員・クーポンの出し方・店舗</div></a>` : ''}
@@ -921,7 +924,9 @@
             const ok = cs.filter((c) => couponState(c) === 'ok');
             res.innerHTML = `<div class="card"><div class="title">No.${String(m.member_no).padStart(4, '0')} ${esc(m.name)}</div><div class="small muted">${esc(m.team_name || '')}・${esc(POS_LABEL[m.position_type] || '')}</div></div>
               <h2>使えるクーポン（${ok.length}枚）</h2>
-              ${ok.map((c) => { const here = !c.store_ids.length || c.store_ids.includes(store); return `<div class="lz-coupon"><div class="lz-coupon-b"><div class="lz-coupon-t">${esc(c.title)}</div><div class="lz-coupon-v">${esc(c.benefit)}</div><div class="small muted">確認コード ${esc(c.id.slice(0, 8).toUpperCase())}・${esc(c.reason || '')}${c.expires_at ? `・期限 ${fmtD(jstDate(c.expires_at))}` : ''}</div>${here ? '' : `<div class="small st-no">この店では使えません（${esc(storesText(c.store_ids))}）</div>`}</div>${here ? `<button class="primary sm" data-use="${esc(c.id)}">使用済みにする</button>` : ''}</div>`; }).join('') || '<div class="card muted small">使えるクーポンはありません</div>'}`;
+              ${''}${ok.map((c) => { const here = !c.store_ids.length || c.store_ids.includes(store); return `<div class="lz-coupon"><div class="lz-coupon-b"><div class="lz-coupon-t">${esc(c.title)}</div><div class="lz-coupon-v">${esc(c.benefit)}</div><div class="small muted">確認コード ${esc(c.id.slice(0, 8).toUpperCase())}・${esc(c.reason || '')}${c.expires_at ? `・期限 ${fmtD(jstDate(c.expires_at))}` : ''}</div>${here ? '' : `<div class="small st-no">この店では使えません（${esc(storesText(c.store_ids))}）</div>`}</div>${here ? `<button class="primary sm" data-use="${esc(c.id)}">使用済みにする</button>` : ''}</div>`; }).join('') || '<div class="card muted small">使えるクーポンはありません</div>'}`;
+            res.insertAdjacentHTML('beforeend', '<div id="ptBox"></div>');
+            if (A.drawStorePt) A.drawStorePt(res.querySelector('#ptBox'), no, store);
             res.querySelectorAll('[data-use]').forEach((b) => (b.onclick = async () => {
               if (!A.confirm('このクーポンを使用済みにしますか？元に戻せません。')) return;
               try { chk(await A.sb.rpc('use_coupon', { p_coupon_id: b.dataset.use, p_store_id: store })); A.toast('使用済みにしました'); await show(no, store); } catch (x) { A.toast(x.message, true); }
@@ -974,7 +979,9 @@
         <table class="lz-t"><tr><th>名前・条件</th><th>受け取る人</th><th>内容</th><th></th></tr>${A.X.rules.map((r) => `<tr class="${r.active ? '' : 'muted'}"><td>${esc(r.name)}<div class="small muted">${esc((TRIG[r.trigger_kind] || [])[1] || r.trigger_kind)}${r.threshold ? `：${r.threshold}` : ''}${r.game_scope !== 'all' ? `・${r.game_scope === 'official' ? '公式戦のみ' : '練習試合のみ'}` : ''}${r.active ? '' : '・停止中'}</div></td><td class="small">${esc(r.trigger_kind === 'match_made' ? '両チームの選手' : RECIP[r.recipients])}</td><td class="small">${esc(r.benefit)}<div class="muted">${esc(storesText(r.store_ids))}${r.valid_days ? `・${r.valid_days}日` : '・期限なし'}</div></td><td><button class="sm" data-a="rule" data-id="${esc(r.id)}">編集</button></td></tr>`).join('')}</table>`)}
       ${A.fsec('店舗', `${A.L.stores.length}店`, `<button class="sm primary" data-a="store">店舗を追加</button><table class="lz-t">${A.L.stores.map((s) => `<tr class="${s.active ? '' : 'muted'}"><td>${esc(s.name)}${s.active ? '' : '（停止）'}</td><td><button class="sm" data-a="store" data-id="${esc(s.id)}">編集</button></td></tr>`).join('')}</table>`)}
       ${A.fsec('発行したクーポン（新しい100件）', `${(coupons || []).length}件`, `<table class="lz-t"><tr><th>発行日</th><th>会員</th><th>クーポン</th><th>状態</th></tr>${(coupons || []).map((c) => { const s = couponState(c); return `<tr><td class="small">${fmtD(jstDate(c.issued_at))}</td><td class="small">${esc(memName(c.member_id))}</td><td class="small">${esc(c.title)}<div class="muted">${esc(c.reason || '')}</div></td><td class="small">${{ ok: '未使用', used: `使用済み<br>${esc(storeName(c.used_store_id))}`, expired: '期限切れ', void: '取り消し' }[s]}${s === 'ok' ? `<br><button class="sm ghost" data-a="void" data-id="${esc(c.id)}">取り消す</button>` : ''}</td></tr>`; }).join('')}</table>`)}`;
+    box.insertAdjacentHTML('beforeend', '<div id="ptAdm"></div>');
     box.querySelectorAll('[data-a]').forEach((b) => (b.onclick = () => adminAct(b.dataset.a, b.dataset.id, members || [])));
+    if (A.drawPtAdmin) A.drawPtAdmin(box.querySelector('#ptAdm'));
   }
   const checkStores = (sel) => `<div class="lz-checks">${A.L.stores.filter((s) => s.active).map((s) => `<label class="lz-check"><input type="checkbox" name="store_ids" data-multi="1" value="${esc(s.id)}" ${sel.includes(s.id) ? 'checked' : ''}>${esc(s.name)}</label>`).join('')}</div><div class="small muted">どれも選ばないと、系列店すべてで使えます。</div>`;
   async function adminAct(a, id, members) {
@@ -1022,13 +1029,15 @@
         <label class="lz-check"><input type="checkbox" name="is_team_leader" ${m.is_team_leader ? 'checked' : ''}>チームの代表（スコアの確定、クーポンの発行、非公開設定）</label>
         <label>店舗スタッフ<select name="staff_store_id">${A.opt('', '（スタッフではない）', m.staff_store_id || '')}${A.L.stores.map((s) => A.opt(s.id, s.name, m.staff_store_id || '')).join('')}</select></label>
         <label>状態<select name="status">${[['active', '利用中'], ['pending', '承認待ち'], ['stopped', '停止']].map(([v, l]) => A.opt(v, l, m.status)).join('')}</select></label>
-        <label class="lz-check"><input type="checkbox" name="is_admin" ${m.is_admin ? 'checked' : ''} ${m.user_id === M().user_id ? 'disabled' : ''}>LUMOSの管理者</label>`,
+        <label class="lz-check"><input type="checkbox" name="is_admin" ${m.is_admin ? 'checked' : ''} ${m.user_id === M().user_id ? 'disabled' : ''}>LUMOSの管理者</label>
+        <label class="lz-check"><input type="checkbox" name="pt_frozen" ${m.pt_frozen ? 'checked' : ''}><span><b>応援ptの利用を止める</b><span class="small muted">転売などが分かったときに。販売・送る・使うができなくなります（無料の応援はできます）</span></span></label>`,
       async (v) => {
         const nm = readName(v);
         if (nm.err) throw new Error(nm.err);
         const row = { name: nm.name, kana: nm.kana, team_id: v.team_id || null, position_type: v.position_type, is_team_leader: v.is_team_leader === '1', staff_store_id: v.staff_store_id || null, status: v.status };
         if (m.user_id !== M().user_id) row.is_admin = v.is_admin === '1';
         chk(await A.sb.from('members').update(row).eq('user_id', id));
+        if ((v.pt_frozen === '1') !== !!m.pt_frozen) chk(await A.sb.rpc('pt_set_frozen', { p_member: id, p_frozen: v.pt_frozen === '1' }));
         await done('保存しました');
       });
     }

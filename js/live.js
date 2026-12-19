@@ -143,7 +143,8 @@
     }).join('');
     const endNote = st === 'final' && (g.end_reason || g.end_note) ? `<div class="lz-lv-note">${esc([g.end_reason, g.end_note].filter(Boolean).join('：'))}</div>` : '';
     const upd = d.updated_at ? `<div class="small muted lz-lv-upd">最終更新 ${esc(A.fmtDT(d.updated_at))}${inPlay ? `・${REFRESH_MS / 1000}秒ごとに自動で更新` : ''}${d.redact ? '・このチームは選手名を公開していません' : ''}</div>` : '';
-    return `${head}${big}${board}${now}${endNote}
+    const cheerBtn = A.L && A.L.member && A.L.member.status === 'active' && A.L.member.position_type !== 'staff' && d.team_id && A.trumpet ? `<div class="lz-lv-cheer"><a class="btn primary" href="#/cheer?t=${esc(d.team_id)}">${A.trumpet(18)} ${esc(d.team_name || 'このチーム')}を応援する</a></div>` : '';
+    return `${head}${big}${cheerBtn}${board}${now}${endNote}
       <section class="lz-lv-log"><h2>試合の経過</h2>${log || '<div class="muted small">まだ記録がありません</div>'}</section>${upd}${opts.extra || ''}`;
   };
 

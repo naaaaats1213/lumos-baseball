@@ -183,3 +183,20 @@ body.lz-shared .topbar .who, body.lz-shared .lz-devbtn, body.lz-shared .lz-store
 .lz-demo-sw{display:flex;gap:6px;margin-left:auto}
 .lz-demo-sw a{padding:3px 8px;border:1px solid #111;border-radius:6px;color:#111;text-decoration:none;background:#fff;font-weight:700}
 .lz-demo-sw a.on{background:#111;color:#fff}
+
+/* 応援 */
+.lz-trumpet{display:inline-flex;vertical-align:-4px;margin-right:4px;color:#111}
+.lz-target{display:flex;justify-content:space-between;align-items:center;text-align:left;margin-top:6px}
+.lz-cheer-to{text-align:center;margin-bottom:8px}
+.lz-cheer-btn{display:flex;align-items:center;justify-content:center;width:88px;height:88px;margin:6px auto;border-radius:50%;background:#fff6cc;border:2px solid #111;color:#111}
+.lz-cheer-btn:active{transform:scale(.96)}
+.lz-chips{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:6px}
+.lz-chip{padding:8px 0;font-weight:700}
+.lz-chip.on{background:#1f7a3a;color:#fff;border-color:#1f7a3a}
+.lz-big{font-size:26px;font-weight:800}
+.lz-cheer-item{padding:8px 0;border-bottom:1px solid #e5e5e5}
+.lz-cheer-item:last-child{border-bottom:0}
+.lz-new-row{background:#fffbe6}
+.lz-terms ol{padding-left:1.2em}.lz-terms li{margin:6px 0}
+.lz-tbc{color:#d00000}
+.lz-lv-cheer{text-align:center;margin:8px 0}
